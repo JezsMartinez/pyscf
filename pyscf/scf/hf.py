@@ -779,6 +779,82 @@ def get_init_guess(mol, key='minao', **kwargs):
 
 ###################:PRG:
 
+def cell_cut_index(shift, shape, nr):
+    '''Index into a `nr`-shaped array selecting where a cell-cut sub-box
+    (given its shift/shape) belongs, wrapping across periodic boundaries of
+    the FULL cell the same way eDFTpy's own domain-decomposition indexing
+    (edftpy.mpi.mpi.Graph.get_sub_index) does - same shift convention as
+    dftpy's grid_sub.shift.
+
+    Kwargs:
+        shift: (3,) int, the cut sub-box's lower-corner index in the full grid
+        shape: (3,) int, the cut sub-box's own grid shape
+        nr: (3,) int, the full periodic cell's grid shape
+    '''
+    indl = numpy.asarray(shift, dtype=int)
+    indr = indl + numpy.asarray(shape, dtype=int)
+    ir = numpy.asarray(nr, dtype=int)
+    if numpy.all(indl > -1) and numpy.all(indr < ir + 1):
+        return numpy.s_[indl[0]:indr[0], indl[1]:indr[1], indl[2]:indr[2]]
+    index = []
+    for i in range(3):
+        if indl[i] < 0:
+            im = indl[i] + ir[i]
+            idx = list(range(im, ir[i])) + list(range(indr[i]))
+        elif indr[i] > ir[i]:
+            im = indr[i] - ir[i]
+            idx = list(range(indl[i], ir[i])) + list(range(im))
+        else:
+            idx = list(range(indl[i], indr[i]))
+        index.append(idx)
+    return numpy.ix_(*index)
+
+
+def pad_cell_cut_field(vemb_fft, shift, full_lattice, full_nr):
+    '''Zero-pad a cell-cut embedding-potential field into the full periodic
+    cell it was cut from, so it can be treated as genuinely periodic (see
+    get_value_at_points_new) instead of the cut sub-box itself wrongly being
+    treated as the periodic unit.
+
+    Kwargs:
+        vemb_fft: dftpy DirectField on the cut sub-box's own (smaller) Grid
+        shift: (3,) int, the cut sub-box's lower-corner index in the full grid
+        full_lattice: (3,3), the genuinely periodic simulation cell's lattice
+        full_nr: (3,) int, the full periodic cell's grid shape
+    '''
+    from dftpy.grid import DirectGrid
+    from dftpy.field import DirectField
+
+    full_grid = DirectGrid(lattice=full_lattice, nr=full_nr)
+    data = numpy.zeros(tuple(full_nr))
+    index = cell_cut_index(shift, vemb_fft.grid.nr, full_nr)
+    data[index] = numpy.asarray(vemb_fft)
+    return DirectField(full_grid, griddata_3d=data)
+
+
+def read_cell_cut_sidecar(filename):
+    '''Read the (shift, full_lattice, full_nr) sidecar a cell-cut eDFTpy run
+    writes next to its embedding-potential file (see
+    edftpy.interface.write_cell_cut_sidecar). `filename` may be either the
+    potential file itself (.pp/.snpy/.xsf - the matching "<root>.cellcut.npz"
+    is derived from it) or the sidecar path directly (i.e. already ending in
+    ".cellcut.npz" - used as-is, e.g. when splining a potential file that
+    isn't co-located with its own sidecar). Returns None if filename is None
+    or no matching sidecar exists.'''
+    import os
+    if filename is None:
+        return None
+    if filename.endswith('.cellcut.npz'):
+        sidecar = filename
+    else:
+        root = filename.rsplit('.', 1)[0]
+        sidecar = root + '.cellcut.npz'
+    if not os.path.exists(sidecar):
+        return None
+    with numpy.load(sidecar) as d:
+        return d['shift'], d['full_lattice'], d['full_nr']
+
+
 def get_value_at_points_new(vemb_fft, points, fast=None):
     '''Get values of an Embedding Potential into and External Grid only for orthorombic lattice
 
@@ -819,7 +895,7 @@ def get_value_at_points_new(vemb_fft, points, fast=None):
     return values
 
 
-def Spline_FFT_to_grid(mf,filename,ex_grids_coord, fast=None):
+def Spline_FFT_to_grid(mf,filename,ex_grids_coord, fast=None, cell_cut=False, cellcut_file=None):
     '''
     Function to spline a field on a regular FFT grid to a
     custom grid.
@@ -827,10 +903,21 @@ def Spline_FFT_to_grid(mf,filename,ex_grids_coord, fast=None):
     mf: SCF class of PySCF
     points: np.array wit x,y,z GRID coordinates
     filename: External Embedding Potential
+    cell_cut: if True, this is a cell-cut fragment's own (smaller, non-
+        periodic) potential - look up its "<root>.cellcut.npz" sidecar
+        (written by edftpy.interface.write_cell_cut_sidecar) and zero-pad the
+        field into the full periodic cell before splining, instead of
+        wrongly treating the cut sub-box itself as the periodic unit.
+    cellcut_file: where to look for the sidecar, if not co-located with
+        `filename` itself (e.g. splining a copy/derived potential file that
+        doesn't have its own sidecar, but shares the same cut geometry as one
+        that does) - may be a potential-like path or the literal
+        ".cellcut.npz" path. Defaults to `filename` itself.
     OUTPUT:
     vemb: numpy array of shape len(mf_grids_coord[:,0])
     '''
     from dftpy.formats import io
+    orig_filename = filename
     ext = filename.lower().split('.')[-1]
 
     if ext == "pp":
@@ -845,6 +932,18 @@ def Spline_FFT_to_grid(mf,filename,ex_grids_coord, fast=None):
 
     if format=='qepp':
         ions,vemb_fft,cutoffvars=io.read(filename,kind='field')
+
+    if cell_cut:
+        sidecar = read_cell_cut_sidecar(cellcut_file if cellcut_file is not None else orig_filename)
+        if sidecar is None:
+            raise ValueError(
+                "cell_cut=True but no '<root>.cellcut.npz' sidecar found for "
+                f"{cellcut_file if cellcut_file is not None else orig_filename} - it must be written by a "
+                "cell-cut-aware eDFTpy run (edftpy.interface.write_cell_cut_sidecar), "
+                "or pass cellcut_file= (vemb_mat's filename=) pointing at one.")
+        shift, full_lattice, full_nr = sidecar
+        vemb_fft = pad_cell_cut_field(vemb_fft, shift, full_lattice, full_nr)
+
     if mf.nelec[0] == mf.nelec[1]:
         vemb = get_value_at_points_new(vemb_fft,numpy.array(ex_grids_coord, dtype=numpy.float64),
                                        fast=fast)
@@ -893,8 +992,14 @@ def get_vemb_mu_nu(mf,vembf,ex_grids_coord,ex_grids_weights):
     return mat
 
 
-def vemb_mat(mf,extemb,spline_values,ex_grids_coord,ex_grids_weights, fast=False):
-    ''' Get the Embedding Potential in the AO basis'''
+def vemb_mat(mf,extemb,spline_values,ex_grids_coord,ex_grids_weights, fast=False, cell_cut=False, filename=None):
+    ''' Get the Embedding Potential in the AO basis
+
+    filename: where to look for the cell-cut ".cellcut.npz" sidecar when
+        cell_cut=True, if it isn't co-located with `extemb` itself (may be a
+        potential-like path or the literal ".cellcut.npz" path). Defaults to
+        `extemb`.
+    '''
     if mf.ext_spline:
         print("Using External Spline Values on a Custom Grid")
         if mf.nelec[0] == mf.nelec[1]:
@@ -907,7 +1012,7 @@ def vemb_mat(mf,extemb,spline_values,ex_grids_coord,ex_grids_weights, fast=False
             #print(vembf[0][0],vembf[1][0])
     else:
         print("Using Spline Function on PySCF on a Custom Grid")
-        vembf = Spline_FFT_to_grid(mf,extemb,ex_grids_coord, fast=fast)
+        vembf = Spline_FFT_to_grid(mf,extemb,ex_grids_coord, fast=fast, cell_cut=cell_cut, cellcut_file=filename)
     mat = get_vemb_mu_nu(mf,vembf*0.5,ex_grids_coord,ex_grids_weights) # *.5 because Ry to a.u.
     return mat,vembf
 
@@ -2221,7 +2326,18 @@ This is the Gaussian fit version as described in doi:10.1063/5.0004046.''')
     check_convergence = None
 
     def vemb_mat(self,mol=None,extemb=None,spline_values=None,ex_grids_coord=None,ex_grids_weights=None,
-                fast=False):
+                fast=False,cell_cut=False,filename=None):
+        '''
+        cell_cut: True if extemb is a cell-cut fragment's own (smaller,
+            non-periodic) potential file - requires a "<root>.cellcut.npz"
+            sidecar written by a cell-cut-aware eDFTpy run
+            (edftpy.interface.write_cell_cut_sidecar), so the field can be
+            zero-padded into the full periodic cell before splining instead
+            of wrongly treating the cut sub-box itself as periodic.
+        filename: where to look for that sidecar, if not co-located with
+            `extemb` itself (may be a potential-like path or the literal
+            ".cellcut.npz" path). Defaults to `extemb`.
+        '''
 
         if mol is None: mol = self.mol
 
@@ -2230,7 +2346,7 @@ This is the Gaussian fit version as described in doi:10.1063/5.0004046.''')
 
         if ex_grids_coord is None: ex_grids_coord=mol.ex_grids_coord
         if ex_grids_weights is None: ex_grids_weights=mol.ex_grids_weights
-        return vemb_mat(self,extemb,spline_values,ex_grids_coord,ex_grids_weights,fast)
+        return vemb_mat(self,extemb,spline_values,ex_grids_coord,ex_grids_weights,fast,cell_cut=cell_cut,filename=filename)
 
     def scf(self, dm0=None, **kwargs):
         '''SCF main driver
