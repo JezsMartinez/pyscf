@@ -45,7 +45,7 @@ def eval_ao(mol, coords, deriv=0, with_s=True, shls_slice=None,
         ngrids = coords.shape[0]
         nao = mol.nao_2c()
         ao = numpy.ndarray((4,comp,nao,ngrids), dtype=numpy.complex128, buffer=out)
-        aoL = mol.eval_gto(feval, coords, comp, shls_slice, non0tab, out=ao[:2])  # noqa
+        aoL = mol.eval_gto(feval, coords, comp, shls_slice, non0tab, out=ao[:2])  # noqa: F841
         ao = ao.transpose(0,1,3,2)
         aoS = ao[2:]
         aoSa, aoSb = aoS
@@ -464,7 +464,7 @@ def r_vxc(ni, mol, grids, xc_code, dms, spin=0, relativity=1, hermi=1,
         fmat, ao_deriv = f_eval_mat[(xctype, ni.collinear[0])]
 
         if ni.collinear[0] == 'm':  # mcol
-            eval_xc = ni.mcfun_eval_xc_adapter(xc_code)
+            eval_xc = ni.mcfun_eval_xc_adapter(xc_code, max_memory)
         else:
             eval_xc = ni.eval_xc_eff
 
@@ -652,7 +652,7 @@ def cache_xc_kernel1(ni, mol, grids, xc_code, dm, spin=1, max_memory=2000):
     rho = numpy.concatenate(rho,axis=-1)
 
     if ni.collinear[0] == 'm':  # mcol
-        eval_xc = ni.mcfun_eval_xc_adapter(xc_code)
+        eval_xc = ni.mcfun_eval_xc_adapter(xc_code, max_memory)
     else:
         eval_xc = ni.eval_xc_eff
     vxc, fxc = eval_xc(xc_code, rho, deriv=2, xctype=xctype)[1:3]
@@ -680,6 +680,7 @@ class RNumInt(lib.StreamObject, numint.LibXCMixin):
     #   'mcol' (multi-collinear)
     collinear = getattr(__config__, 'dft_numint_RnumInt_collinear', 'col')
     spin_samples = getattr(__config__, 'dft_numint_RnumInt_spin_samples', 770)
+    # Retain these deprecated attributes for backward compatibility.
     collinear_thrd = getattr(__config__, 'dft_numint_RnumInt_collinear_thrd', 0.99)
     collinear_samples = getattr(__config__, 'dft_numint_RnumInt_collinear_samples', 200)
 

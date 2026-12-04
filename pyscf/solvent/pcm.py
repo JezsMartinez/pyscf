@@ -29,34 +29,47 @@ from pyscf.dft import gen_grid
 from pyscf.data import radii
 from pyscf.solvent import ddcosmo
 from pyscf.solvent import _attach_solvent
+from pyscf.solvent import _solvent_data
 from scipy.special import erf
+
+def _as_solvent_obj(solvent_obj, mol):
+    '''Allows the solvent model to be specified by the name of the solvent,
+    e.g. mf.PCM('toluene')
+    '''
+    if isinstance(solvent_obj, str):
+        solvent_obj = PCM(mol, solvent_obj)
+    return solvent_obj
 
 @lib.with_doc(_attach_solvent._for_scf.__doc__)
 def pcm_for_scf(mf, solvent_obj=None, dm=None):
+    solvent_obj = _as_solvent_obj(solvent_obj, mf.mol)
     if solvent_obj is None:
         solvent_obj = PCM(mf.mol)
     return _attach_solvent._for_scf(mf, solvent_obj, dm)
 
 @lib.with_doc(_attach_solvent._for_casscf.__doc__)
 def pcm_for_casscf(mc, solvent_obj=None, dm=None):
+    solvent_obj = _as_solvent_obj(solvent_obj, mc.mol)
     if solvent_obj is None:
         if isinstance(getattr(mc._scf, 'with_solvent', None), PCM):
-            solvent_obj = mc._scf.with_solvent
+            solvent_obj = mc._scf.with_solvent.copy()
         else:
             solvent_obj = PCM(mc.mol)
     return _attach_solvent._for_casscf(mc, solvent_obj, dm)
 
 @lib.with_doc(_attach_solvent._for_casci.__doc__)
 def pcm_for_casci(mc, solvent_obj=None, dm=None):
+    solvent_obj = _as_solvent_obj(solvent_obj, mc.mol)
     if solvent_obj is None:
         if isinstance(getattr(mc._scf, 'with_solvent', None), PCM):
-            solvent_obj = mc._scf.with_solvent
+            solvent_obj = mc._scf.with_solvent.copy()
         else:
             solvent_obj = PCM(mc.mol)
     return _attach_solvent._for_casci(mc, solvent_obj, dm)
 
 @lib.with_doc(_attach_solvent._for_post_scf.__doc__)
 def pcm_for_post_scf(method, solvent_obj=None, dm=None):
+    solvent_obj = _as_solvent_obj(solvent_obj, method.mol)
     if solvent_obj is None:
         if isinstance(getattr(method._scf, 'with_solvent', None), PCM):
             solvent_obj = method._scf.with_solvent
@@ -66,10 +79,40 @@ def pcm_for_post_scf(method, solvent_obj=None, dm=None):
 
 pcm_for_tdscf = _attach_solvent._for_tdscf
 
+@lib.with_doc(_attach_solvent._for_mcpdft.__doc__)
+def pcm_for_mcpdft(mc, solvent_obj=None, dm=None):
+    solvent_obj = _as_solvent_obj(solvent_obj, mc.mol)
+    if solvent_obj is None:
+        if isinstance(getattr(mc._scf, 'with_solvent', None), PCM):
+            solvent_obj = mc._scf.with_solvent.copy()
+        else:
+            solvent_obj = PCM(mc.mol)
+    return _attach_solvent._for_mcpdft(mc, solvent_obj, dm)
+
+@lib.with_doc(_attach_solvent._for_lpdft.__doc__)
+def pcm_for_lpdft(mc, solvent_obj=None, dm=None):
+    solvent_obj = _as_solvent_obj(solvent_obj, mc.mol)
+    if solvent_obj is None:
+        if isinstance(getattr(mc._scf, 'with_solvent', None), PCM):
+            solvent_obj = mc._scf.with_solvent.copy()
+        else:
+            solvent_obj = PCM(mc.mol)
+    return _attach_solvent._for_lpdft(mc, solvent_obj, dm)
+
+def pcm_for_pdft(mc, solvent_obj=None, dm=None):
+    '''Dispatch an PDFT object to the appropriate solvent wrapper.'''
+    from pyscf import mcpdft
+    if isinstance(mc, mcpdft.MultiStateMCPDFTSolver):
+        if not hasattr(mc, 'get_lpdft_ham'):
+            raise NotImplementedError(
+                'PCM solvation is not available for MS-PDFT other than L-PDFT')
+        return pcm_for_lpdft(mc, solvent_obj, dm)
+    return pcm_for_mcpdft(mc, solvent_obj, dm)
 
 # Inject PCM to other methods
 from pyscf import scf
-from pyscf import mcscf
+from pyscf import mcscf, mcpdft
+from pyscf.mcpdft.mcpdft import _PDFT
 from pyscf import mp, ci, cc
 from pyscf import tdscf
 scf.hf.SCF.PCM    = scf.hf.SCF.PCM    = pcm_for_scf
@@ -79,6 +122,8 @@ cc.ccsd.CCSD.PCM  = cc.ccsd.CCSD.PCM  = pcm_for_post_scf
 tdscf.rhf.TDBase.PCM = tdscf.rhf.TDBase.PCM = pcm_for_tdscf
 mcscf.casci.CASCI.PCM = mcscf.casci.CASCI.PCM = pcm_for_casci
 mcscf.mc1step.CASSCF.PCM = mcscf.mc1step.CASSCF.PCM = pcm_for_casscf
+_PDFT.PCM = pcm_for_pdft
+mcpdft.MultiStateMCPDFTSolver.PCM = pcm_for_pdft
 
 # TABLE II,  J. Chem. Phys. 122, 194110 (2005)
 XI = {
@@ -256,12 +301,59 @@ def get_D_S(surface, with_S=True, with_D=False):
 
     return D, S
 
+def get_K_R(method, epsilon, D, A, S):
+    '''K and R matrices of the PCM linear system q = K^-1 R v.
+
+    Args:
+        method : str
+            One of C-PCM/CPCM, COSMO, IEF-PCM/IEFPCM, SS(V)PE.
+        epsilon : float
+            Dielectric constant. float('inf') is the conductor limit.
+        D, A, S : ndarray
+            Cavity matrices from get_F_A and get_D_S.
+
+    Returns:
+        (K, R, f_epsilon)
+    '''
+    method = method.upper()
+    if method in ('C-PCM', 'CPCM'):
+        f_epsilon = (epsilon-1.)/epsilon if epsilon != float('inf') else 1.0
+        K = S
+        R = -f_epsilon * numpy.eye(K.shape[0])
+    elif method == 'COSMO':
+        f_epsilon = ((epsilon - 1.0)/(epsilon + 1.0/2.0)
+                     if epsilon != float('inf') else 1.0)
+        K = S
+        R = -f_epsilon * numpy.eye(K.shape[0])
+    elif method in ('IEF-PCM', 'IEFPCM'):
+        f_epsilon = ((epsilon - 1.0)/(epsilon + 1.0)
+                     if epsilon != float('inf') else 1.0)
+        DA = D*A
+        DAS = numpy.dot(DA, S)
+        K = S - f_epsilon/(2.0*PI) * DAS
+        R = -f_epsilon * (numpy.eye(K.shape[0]) - 1.0/(2.0*PI)*DA)
+    elif method == 'SS(V)PE':
+        f_epsilon = ((epsilon - 1.0)/(epsilon + 1.0)
+                     if epsilon != float('inf') else 1.0)
+        DA = D*A
+        DAS = numpy.dot(DA, S)
+        K = S - f_epsilon/(4.0*PI) * (DAS + DAS.T)
+        R = -f_epsilon * (numpy.eye(K.shape[0]) - 1.0/(2.0*PI)*DA)
+    else:
+        raise RuntimeError(f"Unknown implicit solvent model: {method}")
+    return K, R, f_epsilon
 
 class PCM(lib.StreamObject):
     '''
     PCM Solvent Model
 
     This class implements the Polarizable Continuum Model (PCM) for solvent effects.
+
+    Examples:
+
+    >>> mf = mol.RHF().PCM()
+    >>> mf.with_solvent.solvent = 'toluene'
+    >>> mf.kernel()
 
     Input Attributes:
     -----------------
@@ -283,9 +375,25 @@ class PCM(lib.StreamObject):
     lebedev_order : int
         The order of the Lebedev mesh used for the cavity sphere. Default is 29 (302 grids).
 
+    solvent : str
+        The name of the solvent. Assigning this attribute applies the dielectric constant
+        and the refractive index of the solvent to `eps` and `eps_optical`, which can be
+        overwritten afterwards. Supported solvents can be accessed via the variable
+        `pyscf.solvent.smd.solvent_db`. Their names are matched case-insensitively,
+        ignoring spaces and hyphens, and common abbreviations (such as "DMSO") are
+        recognized as well. Default is '' (the parameters of water are then applied).
+
     eps : float
         The dielectric constant of the solvent. Default is 78.3553, the dielectric constant
-        for water.
+        for water. It is overwritten by `solvent` if a solvent name is specified.
+
+    eps_optical : float
+        The optical (high-frequency) dielectric constant of the solvent, i.e. the square of
+        its refractive index. It is only used by the non-equilibrium solvation of excited
+        states (see `equilibrium_solvation`). It is assigned by `solvent` if a solvent name
+        is specified. Otherwise, the value of water (eps_optical=1.78) is applied and a
+        warning is issued whenever `eps` indicates a solvent other than water.
+        Default is None.
 
     frozen : bool
         Whether to freeze the potential produced by the solvent during SCF iterations or
@@ -303,9 +411,8 @@ class PCM(lib.StreamObject):
         Affects TDDFT and other excited state computations. Controls whether the solvent
         relaxes rapidly with respect to the electron density of the excited state.
         For vertical excitations, it is recommended to set this to False, as the solvent
-        typically does not fully relax. In some software packages (e.g., Q-Chem),
-        non-equilibrium solvation is applied with an optical dielectric constant of
-        eps=1.78. Default is False.
+        typically does not fully relax. The non-equilibrium solvation is then applied with
+        the optical dielectric constant `eps_optical`. Default is False.
 
     state_id : int
         Specifies the target state in excited state calculations.
@@ -320,6 +427,14 @@ class PCM(lib.StreamObject):
         Lange, A. W.; Herbert, J. M. A smooth, nonsingular, and faithful discretization scheme
         for polarizable continuum models: The switching/Gaussian approach. The Journal of
         Chemical Physics 2010, 133. https://doi.org/10.1063/1.3511297
+
+    refdm : ndarray
+        The reference ground-state density matrix.
+        Only required for excited-state SS-CASSCF in non-equilibrium solvation.
+        Ignored if equilibrium_solvation=True.
+
+    rfroot : int
+        The state used for (fast) solvent response in a SA-CASSCF, SA-MC-PDFT, and L-PDFT.
 
     Saved Results:
     --------------
@@ -341,15 +456,15 @@ class PCM(lib.StreamObject):
 
     _keys = {
         'method', 'vdw_scale', 'surface', 'r_probe',
-        'mol', 'radii_table', 'lebedev_order',
-        'eps', 'max_cycle', 'conv_tol', 'state_id', 'frozen',
+        'mol', 'radii_table', 'lebedev_order', 'solvent',
+        'eps', 'eps_optical', 'max_cycle', 'conv_tol', 'state_id', 'frozen',
         'equilibrium_solvation', 'e', 'v', 'v_grids_n',
-        'surface_discretization_method',
+        'surface_discretization_method', 'refdm', 'rfroot'
     }
 
-    kernel = ddcosmo.DDCOSMO.kernel
+    get_eps_optical = ddcosmo.DDCOSMO.get_eps_optical
 
-    def __init__(self, mol):
+    def __init__(self, mol, solvent=None):
         self.mol = mol
         self.stdout = mol.stdout
         self.verbose = mol.verbose
@@ -360,7 +475,11 @@ class PCM(lib.StreamObject):
         self.r_probe = 0.0
         self.radii_table = None
         self.lebedev_order = 29
-        self.eps = 78.3553
+        self.eps = ddcosmo.EPS_WATER
+        self.eps_optical = None
+        # Assigning .solvent overwrites .eps and .eps_optical with the
+        # parameters of the solvent (see .__setattr__)
+        self.solvent = solvent or ''
         self.surface_discretization_method = "SWIG"
 
         self.max_cycle = 20
@@ -378,6 +497,29 @@ class PCM(lib.StreamObject):
         self.v = None
         self._dm = None
 
+        # additional attributes for nonequilibrium solvation
+        self.refdm = None
+        self.rfroot = None
+
+    def __setattr__(self, key, val):
+        if key == 'solvent' and val:
+            val = self._set_solvent(val)
+        super().__setattr__(key, val)
+
+    def _set_solvent(self, solvent):
+        '''Applies the dielectric constant and the refractive index of the
+        solvent found in the solvent database. Returns the name of the solvent
+        as it is stored in the database.
+        '''
+        name = _solvent_data.resolve_solvent_name(solvent)
+        n, _, _, _, _, eps = _solvent_data.solvent_db[name][:6]
+        self.eps = eps
+        self.eps_optical = n**2
+        if getattr(self, '_intermediates', None):
+            # .eps was modified. The cached intermediates are outdated.
+            self.reset()
+        return name
+
     def dump_flags(self, verbose=None):
         logger.info(self, '******** %s (In testing) ********', self.__class__)
         logger.warn(self, 'PCM is an experimental feature. It is '
@@ -385,7 +527,11 @@ class PCM(lib.StreamObject):
                     'in the future.')
         logger.info(self, 'lebedev_order = %s (%d grids per sphere)',
                     self.lebedev_order, gen_grid.LEBEDEV_ORDER[self.lebedev_order])
+        solvent = getattr(self, 'solvent', '')
+        if solvent:
+            logger.info(self, 'solvent = %s'  , solvent)
         logger.info(self, 'eps = %s'          , self.eps)
+        logger.info(self, 'eps_optical = %s'  , self.eps_optical)
         logger.info(self, 'frozen = %s'       , self.frozen)
         #logger.info(self, 'equilibrium_solvation = %s', self.equilibrium_solvation)
         return self
@@ -420,29 +566,7 @@ class PCM(lib.StreamObject):
         F, A = get_F_A(self.surface)
         D, S = get_D_S(self.surface, with_S=True, with_D=True)
 
-        epsilon = self.eps
-        if self.method.upper() in ['C-PCM', 'CPCM']:
-            f_epsilon = (epsilon-1.)/epsilon if epsilon != float('inf') else 1.0
-            K = S
-            R = -f_epsilon * numpy.eye(K.shape[0])
-        elif self.method.upper() == 'COSMO':
-            f_epsilon = (epsilon - 1.0)/(epsilon + 1.0/2.0) if epsilon != float('inf') else 1.0
-            K = S
-            R = -f_epsilon * numpy.eye(K.shape[0])
-        elif self.method.upper() in ['IEF-PCM', 'IEFPCM']:
-            f_epsilon = (epsilon - 1.0)/(epsilon + 1.0) if epsilon != float('inf') else 1.0
-            DA = D*A
-            DAS = numpy.dot(DA, S)
-            K = S - f_epsilon/(2.0*PI) * DAS
-            R = -f_epsilon * (numpy.eye(K.shape[0]) - 1.0/(2.0*PI)*DA)
-        elif self.method.upper() == 'SS(V)PE':
-            f_epsilon = (epsilon - 1.0)/(epsilon + 1.0) if epsilon != float('inf') else 1.0
-            DA = D*A
-            DAS = numpy.dot(DA, S)
-            K = S - f_epsilon/(4.0*PI) * (DAS + DAS.T)
-            R = -f_epsilon * (numpy.eye(K.shape[0]) - 1.0/(2.0*PI)*DA)
-        else:
-            raise RuntimeError(f"Unknown implicit solvent model: {self.method}")
+        K, R, f_epsilon = get_K_R(self.method, self.eps, D, A, S)
 
         intermediates = {
             'S': S,
@@ -507,7 +631,11 @@ class PCM(lib.StreamObject):
         nset = dms.shape[0]
         v_grids_e = numpy.empty([nset, ngrids])
         max_memory = self.max_memory - lib.current_memory()[0]
-        blksize = int(max(max_memory*.9e6/8/nao**2, 400))
+        # The floor of 8 grids per block bounds the Python overhead of the
+        # block loop. It must not exceed what the remaining memory allows,
+        # otherwise a single v_nj buffer (nao**2 * blksize * 8 bytes) can
+        # exceed the memory budget for large systems.
+        blksize = int(max(max_memory*.9e6/8/nao**2, 8))
         int3c2e = mol._add_suffix('int3c2e')
         cintopt = gto.moleintor.make_cintopt(mol._atm, mol._bas, mol._env, int3c2e)
         for p0, p1 in lib.prange(0, ngrids, blksize):
@@ -516,6 +644,8 @@ class PCM(lib.StreamObject):
             v_nj = df.incore.aux_e2(mol, fakemol, intor=int3c2e, aosym='s1', cintopt=cintopt)
             for i in range(nset):
                 v_grids_e[i,p0:p1] = numpy.einsum('ijL,ij->L',v_nj, dms[i])
+            # Free up v_nj to stay within mem limits
+            del v_nj
 
         return v_grids_e
 
@@ -529,7 +659,7 @@ class PCM(lib.StreamObject):
         nset = q.shape[0]
         vmat = numpy.zeros([nset,nao,nao])
         max_memory = self.max_memory - lib.current_memory()[0]
-        blksize = int(max(max_memory*.9e6/8/nao**2, 400))
+        blksize = int(max(max_memory*.9e6/8/nao**2, 8))
 
         int3c2e = mol._add_suffix('int3c2e')
         cintopt = gto.moleintor.make_cintopt(mol._atm, mol._bas, mol._env, int3c2e)
@@ -539,7 +669,45 @@ class PCM(lib.StreamObject):
             v_nj = df.incore.aux_e2(mol, fakemol, intor=int3c2e, aosym='s1', cintopt=cintopt)
             for i in range(nset):
                 vmat[i] += -numpy.einsum('ijL,L->ij', v_nj, q[i,p0:p1])
+            # Free up v_nj to stay within mem limits
+            del v_nj
         return vmat
+
+    def solvation_type(self):
+        '''The solvation scheme implied by .refdm, .rfroot and
+        .equilibrium_solvation. 'default' is the standard equilibrium kernel.
+        '''
+        if self.rfroot is not None and self.refdm is not None:
+            # TODO: slow charges from a separately converged state-specific
+            # ground state, fast charges from state rfroot of a
+            # state-averaged calculation. kernel_sa_neq currently takes the slow
+            # charges from state 0 of the SA calculation instead.
+            raise NotImplementedError(
+                'rfroot together with refdm: taking the slow charges from a '
+                'reference density while the fast charges come from a '
+                'state-averaged root is not implemented. Set one or the '
+                'other.')
+        if self.refdm is not None and self.equilibrium_solvation:
+            raise ValueError(
+                'refdm has no effect with equilibrium_solvation=True. Set '
+                'equilibrium_solvation=False for the state-specific '
+                'nonequilibrium scheme, or unset refdm.')
+        if self.rfroot is not None:
+            return 'sa_eq' if self.equilibrium_solvation else 'sa_neq'
+        if self.refdm is not None:
+            return 'ss_neq'
+        return 'default'
+
+    def kernel(self, dm):
+        '''A single shot solvent effects for given density matrix.
+        '''
+        mode = self.solvation_type()
+        if mode == 'default':
+            return ddcosmo.DDCOSMO.kernel(self, dm)
+        from pyscf.solvent._state_solvation import _kernels
+        logger.debug(self, 'PCM solvation mode: %s', mode)
+        self._dm = dm
+        return _kernels[mode](self, dm)
 
     def nuc_grad_method(self, grad_method):
         raise DeprecationWarning('Use the make_grad_object function from '
@@ -548,7 +716,7 @@ class PCM(lib.StreamObject):
 
     def grad(self, dm):
         '''Computes the Jacobian for the energy associated with the solvent,
-        including the derivatives of the solvent itsself and the interactions
+        including the derivatives of the solvent itself and the interactions
         between the solvent and the charge density of the solute.
         '''
         from pyscf.solvent.grad.pcm import grad_qv, grad_nuc, grad_solver
@@ -563,7 +731,7 @@ class PCM(lib.StreamObject):
 
     def hess(self, dm):
         '''Computes the Hessian for the energy associated with the solvent,
-        including the derivatives of the solvent itsself and the interactions
+        including the derivatives of the solvent itself and the interactions
         between the solvent and the charge density of the solute.
         '''
         from pyscf.solvent.hessian.pcm import (

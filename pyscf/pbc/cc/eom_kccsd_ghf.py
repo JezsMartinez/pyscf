@@ -28,12 +28,12 @@ from pyscf import lib
 from pyscf.lib import logger
 from pyscf.cc import eom_rccsd
 from pyscf.pbc.lib import kpts_helper
-from pyscf.lib.parameters import LOOSE_ZERO_TOL, LARGE_DENOM  # noqa
+from pyscf.lib.parameters import LOOSE_ZERO_TOL, LARGE_DENOM
 from pyscf.pbc.cc import kintermediates as imd
 from pyscf.pbc.cc.kccsd_rhf import _get_epq
 from pyscf.pbc.cc.kccsd_t_rhf import _get_epqr
 from pyscf.pbc.mp.kmp2 import (get_frozen_mask, get_nocc, get_nmo,
-                               padded_mo_coeff, padding_k_idx)  # noqa
+                               padded_mo_coeff, padding_k_idx)
 
 einsum = lib.einsum
 
@@ -682,6 +682,8 @@ def mask_frozen_ip(eom, vector, kshift, const=LARGE_DENOM):
     return eom.amplitudes_to_vector(new_r1, new_r2, kshift, kconserv)
 
 class EOMIP(eom_rccsd.EOMIP):
+    _keys = {'kpts', 'kconserv', 'nonzero_opadding', 'nonzero_vpadding'}
+
     def __init__(self, cc):
         self.kpts = cc.kpts
         self.nonzero_opadding, self.nonzero_vpadding = self.get_padding_k_idx(cc)
@@ -1199,6 +1201,8 @@ def mask_frozen_ea(eom, vector, kshift, const=LARGE_DENOM):
     return eom.amplitudes_to_vector(new_r1, new_r2, kshift, kconserv)
 
 class EOMEA(eom_rccsd.EOMEA):
+    _keys = {'kpts', 'kconserv', 'nonzero_opadding', 'nonzero_vpadding'}
+
     def __init__(self, cc):
         self.kpts = cc.kpts
         self.nonzero_opadding, self.nonzero_vpadding = self.get_padding_k_idx(cc)
@@ -1689,6 +1693,8 @@ def amplitudes_to_vector_ee(r1, r2, kshift, kconserv):
 
 
 class EOMEE(eom_rccsd.EOM):
+    _keys = {'kpts', 'kconserv', 'debug_vals'}
+
     def __init__(self, cc):
         self.kpts = cc.kpts
         self.kconserv = cc.khelper.kconserv
@@ -1850,7 +1856,7 @@ class _IMDS:
         self.stdout = cc.stdout
         self.t1, self.t2 = cc.t1, cc.t2
         if eris is None:
-            eris = cc.ao2mo()
+            eris = getattr(cc, '_get_eris', cc.ao2mo)()
         self.eris = eris
         self._made_shared = False
         self.made_ip_imds = False
@@ -1971,41 +1977,3 @@ class _IMDS:
         self.made_ee_imds = True
         logger.timer(self, 'EOM-CCSD EE intermediates', *cput0)
         return self
-
-if __name__ == '__main__':
-    from pyscf.pbc import gto, scf, cc
-
-    cell = gto.Cell()
-    cell.atom='''
-    C 0.000000000000   0.000000000000   0.000000000000
-    C 1.685068664391   1.685068664391   1.685068664391
-    '''
-    cell.basis = { 'C': [[0, (0.8, 1.0)],
-                         [1, (1.0, 1.0)]]}
-    cell.pseudo = 'gth-pade'
-    cell.a = '''
-    0.000000000, 3.370137329, 3.370137329
-    3.370137329, 0.000000000, 3.370137329
-    3.370137329, 3.370137329, 0.000000000'''
-    cell.unit = 'B'
-    cell.verbose = 5
-    cell.build()
-
-    # Running HF and CCSD with 1x1x2 Monkhorst-Pack k-point mesh
-    kmf = scf.KRHF(cell, kpts=cell.make_kpts([1,1,2]), exxdiv=None)
-    kmf.conv_tol_grad = 1e-8
-    ehf = kmf.kernel()
-
-    mycc = cc.KGCCSD(kmf)
-    mycc.conv_tol = 1e-12
-    mycc.conv_tol_normt = 1e-10
-    eris = mycc.ao2mo(mycc.mo_coeff)
-    ecc, t1, t2 = mycc.kernel()
-    print(ecc - -0.155298393321855)
-
-    eom = EOMIP(mycc)
-    e, v = eom.ipccsd(nroots=2, kptlist=[0])
-
-    eom = EOMEA(mycc)
-    eom.max_cycle = 100
-    e, v = eom.eaccsd(nroots=2, koopmans=True, kptlist=[0])

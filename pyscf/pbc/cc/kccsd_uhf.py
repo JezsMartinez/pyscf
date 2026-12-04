@@ -29,12 +29,13 @@ import h5py
 from pyscf import lib
 from pyscf.lib import logger
 from pyscf.pbc import scf
+from pyscf.cc import ccsd
 from pyscf.cc import uccsd
 from pyscf.pbc.lib import kpts_helper
 from pyscf.pbc.lib.kpts_helper import gamma_point
-from pyscf.lib.parameters import LOOSE_ZERO_TOL, LARGE_DENOM  # noqa
+from pyscf.lib.parameters import LOOSE_ZERO_TOL, LARGE_DENOM
 from pyscf.pbc.mp.kump2 import (get_frozen_mask, get_nocc, get_nmo,
-                                padded_mo_coeff, padding_k_idx)  # noqa
+                                padded_mo_coeff, padding_k_idx)
 from pyscf.pbc.cc import kintermediates_uhf
 from pyscf import __config__
 
@@ -638,6 +639,9 @@ def add_vvvv_(cc, Ht2, t1, t2, eris):
 class KUCCSD(uccsd.UCCSD):
 
     max_space = getattr(__config__, 'pbc_cc_kccsd_uhf_KUCCSD_max_space', 20)
+    # The semicanonicalization of the molecular UCCSD does not handle the
+    # orbitals of each k-point, and KUCCSD has no (T) correction that needs it.
+    semicanonical = False
 
     _keys = {'kpts', 'mo_energy', 'khelper', 'max_space', 'direct'}
 
@@ -672,7 +676,8 @@ class KUCCSD(uccsd.UCCSD):
         mem_incore = nkpts**3 * (nmoa**4 + nmob**4) * 8 / 1e6
         mem_now = lib.current_memory()[0]
 
-        if (mem_incore + mem_now < self.max_memory) or self.mol.incore_anyway:
+        if self._eris_file_writing is None and (
+                (mem_incore + mem_now < self.max_memory) or self.mol.incore_anyway):
             return _make_eris_incore(self, mo_coeff)
         elif (self.direct and type(self._scf.with_df) is GDF
               and cell.dimension != 2):
@@ -689,12 +694,18 @@ class KUCCSD(uccsd.UCCSD):
         nvira, nvirb = nmoa - nocca, nmob - noccb
 
         nkpts = self.nkpts
-        t1a = np.zeros((nkpts, nocca, nvira), dtype=np.complex128)
-        t1b = np.zeros((nkpts, noccb, nvirb), dtype=np.complex128)
+        # The amplitudes inherit the dtype of the k-point ERIs: float64 for a
+        # Gamma-point cell with real MO coefficients, complex128 otherwise.
+        # The ERIs are the quantity the amplitudes are built from and updated
+        # with, so taking their dtype gives real amplitudes exactly when every
+        # contraction in update_amps is real.
+        dtype = eris.oovv.dtype
+        t1a = np.zeros((nkpts, nocca, nvira), dtype=dtype)
+        t1b = np.zeros((nkpts, noccb, nvirb), dtype=dtype)
         t1 = (t1a, t1b)
-        t2aa = np.zeros((nkpts, nkpts, nkpts, nocca, nocca, nvira, nvira), dtype=np.complex128)
-        t2ab = np.zeros((nkpts, nkpts, nkpts, nocca, noccb, nvira, nvirb), dtype=np.complex128)
-        t2bb = np.zeros((nkpts, nkpts, nkpts, noccb, noccb, nvirb, nvirb), dtype=np.complex128)
+        t2aa = np.zeros((nkpts, nkpts, nkpts, nocca, nocca, nvira, nvira), dtype=dtype)
+        t2ab = np.zeros((nkpts, nkpts, nkpts, nocca, noccb, nvira, nvirb), dtype=dtype)
+        t2bb = np.zeros((nkpts, nkpts, nkpts, noccb, noccb, nvirb, nvirb), dtype=dtype)
 
         mo_ea_o = [e[:nocca] for e in eris.mo_energy[0]]
         mo_eb_o = [e[:noccb] for e in eris.mo_energy[1]]
@@ -967,7 +978,7 @@ def _make_eris_outcore(cc, mo_coeff=None):
         dtype = np.complex128
     dtype = np.result_type(dtype, *mo_coeff[0]).char
 
-    eris.feri = feri = lib.H5TmpFile()
+    eris.feri = feri = ccsd._eris_h5file(cc)
 
     eris.oooo = feri.create_dataset('oooo', (nkpts,nkpts,nkpts,nocca,nocca,nocca,nocca), dtype)
     eris.ooov = feri.create_dataset('ooov', (nkpts,nkpts,nkpts,nocca,nocca,nocca,nvira), dtype)
@@ -1047,7 +1058,7 @@ def _make_df_eris(cc, mo_coeff=None):
         dtype = np.complex128
     dtype = np.result_type(dtype, *mo_kpts_a)
 
-    eris.feri = feri = lib.H5TmpFile()
+    eris.feri = feri = ccsd._eris_h5file(cc)
 
     eris.oooo = feri.create_dataset('oooo', (nkpts,nkpts,nkpts,nocca,nocca,nocca,nocca), dtype)
     eris.ooov = feri.create_dataset('ooov', (nkpts,nkpts,nkpts,nocca,nocca,nocca,nvira), dtype)

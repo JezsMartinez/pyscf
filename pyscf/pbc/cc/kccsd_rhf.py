@@ -29,9 +29,9 @@ import pyscf.cc
 import pyscf.cc.ccsd
 from pyscf.pbc import scf
 from pyscf.pbc.mp.kmp2 import (get_frozen_mask, get_nocc, get_nmo,
-                               padded_mo_coeff, padding_k_idx)  # noqa
+                               padded_mo_coeff, padding_k_idx)
 from pyscf.pbc.cc import kintermediates_rhf as imdk
-from pyscf.lib.parameters import LOOSE_ZERO_TOL, LARGE_DENOM  # noqa
+from pyscf.lib.parameters import LOOSE_ZERO_TOL, LARGE_DENOM
 from pyscf.pbc.lib import kpts_helper
 from pyscf.pbc.lib.kpts_helper import gamma_point
 from pyscf.pbc.df import GDF, RSGDF
@@ -72,8 +72,8 @@ def update_amps(cc, t1, t2, eris):
     Foo = imdk.cc_Foo(t1, t2, eris, kconserv)
     Fvv = imdk.cc_Fvv(t1, t2, eris, kconserv)
     Fov = imdk.cc_Fov(t1, t2, eris, kconserv)
-    Loo = imdk.Loo(t1, t2, eris, kconserv)
-    Lvv = imdk.Lvv(t1, t2, eris, kconserv)
+    Loo = imdk.Loo(t1, t2, eris, kconserv, Foo=Foo)
+    Lvv = imdk.Lvv(t1, t2, eris, kconserv, Fvv=Fvv)
 
     # Move energy terms to the other side
     for k in range(nkpts):
@@ -394,19 +394,18 @@ def energy(cc, t1, t2, eris):
     e = 0.0 + 1j * 0.0
     for ki in range(nkpts):
         e += 2 * einsum('ia,ia', fock[ki, :nocc, nocc:], t1[ki])
-    tau = np.zeros(shape=t2.shape, dtype=t2.dtype)
-    for ki in range(nkpts):
-        ka = ki
-        for kj in range(nkpts):
-            # kb = kj
-            tau[ki, kj, ka] = einsum('ia,jb->ijab', t1[ki], t1[kj])
-    tau += t2
     for ki in range(nkpts):
         for kj in range(nkpts):
             for ka in range(nkpts):
                 kb = kconserv[ki, ka, kj]
-                e += 2 * einsum('ijab,ijab', tau[ki, kj, ka], eris.oovv[ki, kj, ka])
-                e += -einsum('ijab,ijba', tau[ki, kj, ka], eris.oovv[ki, kj, kb])
+                t2_block = t2[ki, kj, ka]
+                if ka == ki:
+                    tau = einsum('ia,jb->ijab', t1[ki], t1[kj]).astype(t2.dtype, copy=False)
+                    tau += t2_block
+                else:
+                    tau = t2_block
+                e += 2 * einsum('ijab,ijab', tau, eris.oovv[ki, kj, ka])
+                e += -einsum('ijab,ijba', tau, eris.oovv[ki, kj, kb])
     e /= nkpts
     if abs(e.imag) > 1e-4:
         logger.warn(cc, 'Non-zero imaginary part found in KRCCSD energy %s', e)
@@ -612,8 +611,7 @@ class RCCSD(pyscf.cc.ccsd.CCSD):
 
         self.e_hf = self.get_e_hf()
         if eris is None:
-            # eris = self.ao2mo()
-            eris = self.ao2mo(self.mo_coeff)
+            eris = self._get_eris()
         self.eris = eris
 
         if mbpt2:
@@ -631,7 +629,7 @@ class RCCSD(pyscf.cc.ccsd.CCSD):
         from pyscf.pbc.cc import kccsd_t_rhf
         if t1 is None: t1 = self.t1
         if t2 is None: t2 = self.t2
-        if eris is None: eris = self.ao2mo(self.mo_coeff)
+        if eris is None: eris = self._get_eris()
         return kccsd_t_rhf.kernel(self, eris, t1, t2, self.verbose)
 
     def ipccsd(self, nroots=1, left=False, koopmans=False, guess=None,
@@ -651,7 +649,9 @@ class RCCSD(pyscf.cc.ccsd.CCSD):
                                                 kptlist=kptlist)
 
     def ao2mo(self, mo_coeff=None):
-        return _ERIS(self, mo_coeff)
+        if self._eris_file_writing is None:
+            return _ERIS(self, mo_coeff)
+        return _ERIS(self, mo_coeff, method='outcore')
 
     to_gpu = lib.to_gpu
 
@@ -795,7 +795,7 @@ class _ERIS:  # (pyscf.cc.ccsd._ChemistsERIs):
             #self.vvvv = np.empty((nkpts,nkpts,nkpts,nvir,nvir,nvir,nvir), dtype=dtype)
             self.vvvv = cc._scf.with_df.ao2mo_7d(orbv, factor=1./nkpts).transpose(0,2,1,3,5,4,6)
 
-            for (ikp,ikq,ikr) in khelper.symm_map.keys():
+            for (ikp,ikq,ikr) in khelper.symm_map:
                 iks = kconserv[ikp,ikq,ikr]
                 eri_kpt = fao2mo((mo_coeff[ikp],mo_coeff[ikq],mo_coeff[ikr],mo_coeff[iks]),
                                  (kpts[ikp],kpts[ikq],kpts[ikr],kpts[iks]), compact=False)
@@ -814,7 +814,7 @@ class _ERIS:  # (pyscf.cc.ccsd._ChemistsERIs):
             self.dtype = dtype
         else:
             log.info('using HDF5 ERI storage')
-            self.feri1 = lib.H5TmpFile()
+            self.feri1 = pyscf.cc.ccsd._eris_h5file(cc)
 
             self.oooo = self.feri1.create_dataset('oooo', (nkpts, nkpts, nkpts, nocc, nocc, nocc, nocc), dtype.char)
             self.ooov = self.feri1.create_dataset('ooov', (nkpts, nkpts, nkpts, nocc, nocc, nocc, nvir), dtype.char)
@@ -894,7 +894,7 @@ class _ERIS:  # (pyscf.cc.ccsd._ChemistsERIs):
                 _init_df_eris(cc, self)
 
             elif nvir ** 4 * 16 / 1e6 + mem_now < cc.max_memory:
-                for (ikp, ikq, ikr) in khelper.symm_map.keys():
+                for (ikp, ikq, ikr) in khelper.symm_map:
                     iks = kconserv[ikp, ikq, ikr]
                     orbv_p = mo_coeff[ikp][:, nocc:]
                     orbv_q = mo_coeff[ikq][:, nocc:]
@@ -911,7 +911,7 @@ class _ERIS:  # (pyscf.cc.ccsd._ChemistsERIs):
             else:
                 raise MemoryError('Minimal memory requirements %s MB'
                                   % (mem_now + nvir ** 4 / 1e6 * 16 * 2))
-                for (ikp, ikq, ikr) in khelper.symm_map.keys():
+                for (ikp, ikq, ikr) in khelper.symm_map:
                     for a in range(nvir):
                         orbva_p = orbv_p[:, a].reshape(-1, 1)
                         buf_kpt = fao2mo((orbva_p, orbv_q, orbv_r, orbv_s),
@@ -1109,95 +1109,3 @@ def _mem_usage(nkpts, nocc, nvir):
 
 scf.khf.KRHF.CCSD = lib.class_as_method(KRCCSD)
 scf.krohf.KROHF.CCSD = None
-
-
-if __name__ == '__main__':
-    from pyscf.pbc import gto, cc
-
-    cell = gto.Cell()
-    cell.atom = '''
-    C 0.000000000000   0.000000000000   0.000000000000
-    C 1.685068664391   1.685068664391   1.685068664391
-    '''
-    cell.basis = 'gth-szv'
-    cell.pseudo = 'gth-pade'
-    cell.a = '''
-    0.000000000, 3.370137329, 3.370137329
-    3.370137329, 0.000000000, 3.370137329
-    3.370137329, 3.370137329, 0.000000000'''
-    cell.unit = 'B'
-    cell.verbose = 5
-    cell.build()
-
-    # Running HF and CCSD with 1x1x2 Monkhorst-Pack k-point mesh
-    kmf = scf.KRHF(cell, kpts=cell.make_kpts([1, 1, 2]), exxdiv=None)
-    kmf.conv_tol_grad = 1e-8
-    ehf = kmf.kernel()
-
-    mycc = cc.KRCCSD(kmf)
-    #mycc.conv_tol = 1e-10
-    #mycc.conv_tol_normt = 1e-10
-    ecc, t1, t2 = mycc.kernel()
-    print(ecc - -0.155298393321855)
-
-    #e_ip, _ = mycc.ipccsd(nroots=3, kptlist=(0,))
-    mycc.max_cycle = 100
-    e_ea, _ = mycc.eaccsd(nroots=1, koopmans=True, kptlist=(0,))
-    #print(e_ip, e_ea)
-
-    ####
-    cell = gto.Cell()
-    cell.atom = '''
-    He 0.000000000000   0.000000000000   0.000000000000
-    He 1.685068664391   1.685068664391   1.685068664391
-    '''
-    cell.basis = [[0, (1., 1.)], [0, (.5, 1.)]]
-    cell.a = '''
-    0.000000000, 3.370137329, 3.370137329
-    3.370137329, 0.000000000, 3.370137329
-    3.370137329, 3.370137329, 0.000000000'''
-    cell.unit = 'B'
-    cell.build()
-
-    np.random.seed(2)
-    # Running HF and CCSD with 1x1x2 Monkhorst-Pack k-point mesh
-    kmf = scf.KRHF(cell, kpts=cell.make_kpts([1, 1, 3]), exxdiv=None)
-    nmo = cell.nao_nr()
-    kmf.mo_occ = np.zeros((3, nmo))
-    kmf.mo_occ[:, :2] = 2
-    kmf.mo_energy = np.arange(nmo) + np.random.random((3, nmo)) * .3
-    kmf.mo_energy[kmf.mo_occ == 0] += 2
-    kmf.mo_coeff = (np.random.random((3, nmo, nmo)) +
-                    np.random.random((3, nmo, nmo)) * 1j - .5 - .5j)
-
-
-    def rand_t1_t2(mycc):
-        nkpts = mycc.nkpts
-        nocc = mycc.nocc
-        nmo = mycc.nmo
-        nvir = nmo - nocc
-        np.random.seed(1)
-        t1 = (np.random.random((nkpts, nocc, nvir)) +
-              np.random.random((nkpts, nocc, nvir)) * 1j - .5 - .5j)
-        t2 = (np.random.random((nkpts, nkpts, nkpts, nocc, nocc, nvir, nvir)) +
-              np.random.random((nkpts, nkpts, nkpts, nocc, nocc, nvir, nvir)) * 1j - .5 - .5j)
-        kconserv = kpts_helper.get_kconserv(kmf.cell, kmf.kpts)
-        Ps = kconserve_pmatrix(nkpts, kconserv)
-        t2 = t2 + np.einsum('xyzijab,xyzw->yxwjiba', t2, Ps)
-        return t1, t2
-
-
-    mycc = KRCCSD(kmf)
-    eris = mycc.ao2mo()
-    t1, t2 = rand_t1_t2(mycc)
-    Ht1, Ht2 = mycc.update_amps(t1, t2, eris)
-    print(lib.finger(Ht1) - (6.63584725357554   -0.1886803958548149j))
-    print(lib.finger(Ht2) - (-23.10640514550505 -142.54473917246457j))
-
-    kmf = kmf.density_fit(auxbasis=[[0, (2., 1.)], [0, (1., 1.)], [0, (.5, 1.)]])
-    mycc = KRCCSD(kmf)
-    eris = _ERIS(mycc, mycc.mo_coeff, method='outcore')
-    t1, t2 = rand_t1_t2(mycc)
-    Ht1, Ht2 = mycc.update_amps(t1, t2, eris)
-    print(lib.finger(Ht1) - (6.608150224325518  -0.2219476427503148j))
-    print(lib.finger(Ht2) - (-23.253955060531297-137.76211601171295j))

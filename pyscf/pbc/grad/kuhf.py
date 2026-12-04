@@ -15,7 +15,6 @@
 #
 # Author: Yang Gao <younggao1994@gmail.com>
 
-#
 '''
 Non-relativistic analytical nuclear gradients for unrestricted Hartree Fock with kpoints sampling
 '''
@@ -38,7 +37,6 @@ def grad_elec(mf_grad, mo_energy=None, mo_coeff=None, mo_occ=None, atmlst=None):
 
     log = logger.Logger(mf_grad.stdout, mf_grad.verbose)
 
-    hcore_deriv = mf_grad.hcore_generator(cell, kpts)
     s1 = mf_grad.get_ovlp(cell, kpts)
     dm0 = mf.make_rdm1(mo_coeff, mo_occ)
 
@@ -54,16 +52,12 @@ def grad_elec(mf_grad, mo_energy=None, mo_coeff=None, mo_occ=None, atmlst=None):
     if atmlst is None:
         atmlst = range(cell.natm)
     aoslices = cell.aoslice_by_atom()
-    de = np.zeros((len(atmlst),3))
+    de = krhf_grad._eval_hcore_grad(cell, dm0_sf, kpts, atmlst)
     for k, ia in enumerate(atmlst):
         shl0, shl1, p0, p1 = aoslices[ia]
-        h1ao = hcore_deriv(ia)
-        de[k] += np.einsum('xkij,kji->x', h1ao, dm0_sf).real
-        de[k] += np.einsum('xskij,skji->x', vhf[:,:,:,p0:p1], dm0[:,:,:,p0:p1]).real * 2
-        de[k] -= np.einsum('kxij,kji->x', s1[:,:,p0:p1], dme0_sf[:,:,p0:p1]).real * 2
-        de[k] /= nkpts
+        de[k] += np.einsum('xskij,skji->x', vhf[:,:,:,p0:p1], dm0[:,:,:,p0:p1]).real * (2. / nkpts)
+        de[k] -= np.einsum('kxij,kji->x', s1[:,:,p0:p1], dme0_sf[:,:,p0:p1]).real * (2. / nkpts)
         de[k] += mf_grad.extra_force(ia, locals())
-    de += pp_int.vppnl_nuc_grad(cell, dm0_sf, kpts) / nkpts
 
     if log.verbose > logger.DEBUG:
         log.debug('gradients of electronic part')
@@ -102,23 +96,3 @@ class Gradients(krhf_grad.GradientsBase):
     as_scanner = krhf_grad.Gradients.as_scanner
     _finalize = krhf_grad.Gradients._finalize
     kernel = krhf_grad.Gradients.kernel
-
-
-
-if __name__=='__main__':
-    from pyscf.pbc import scf
-    cell = gto.Cell()
-    cell.atom = [['He', [0.0, 0.0, 0.0]], ['He', [1, 1.1, 1.2]]]
-    cell.basis = 'gth-dzv'
-    cell.a = np.eye(3) * 3
-    cell.unit='bohr'
-    cell.pseudo='gth-pade'
-    cell.verbose=4
-    cell.build()
-
-    nmp = [1,1,3]
-    kpts = cell.make_kpts(nmp)
-    kmf = scf.KUHF(cell, kpts, exxdiv=None)
-    kmf.kernel()
-    mygrad = Gradients(kmf)
-    mygrad.kernel()

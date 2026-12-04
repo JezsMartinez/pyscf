@@ -117,7 +117,6 @@ def get_ab(mf, mo_energy=None, mo_coeff=None, mo_occ=None):
     if isinstance(mf, scf.hf.KohnShamDFT):
         from pyscf.dft import xc_deriv
         ni = mf._numint
-        ni.libxc.test_deriv_order(mf.xc, 2, raise_error=True)
         if mf.do_nlc():
             raise NotImplementedError('DKS-TDDFT for NLC functionals')
 
@@ -164,7 +163,7 @@ def get_ab(mf, mo_energy=None, mo_coeff=None, mo_occ=None):
                                      with_s=True):
                 if ni.collinear[0] == 'm':
                     rho = ni.eval_rho(mol, ao, dm0, mask, xctype, hermi=1, with_lapl=False)
-                    eval_xc = ni.mcfun_eval_xc_adapter(mf.xc)
+                    eval_xc = ni.mcfun_eval_xc_adapter(mf.xc, max_memory)
                     fxc = eval_xc(mf.xc, rho, deriv=2, xctype=xctype)[2]
                     wfxc = weight * fxc.reshape(4,4,-1)
                     moLoa, moLva, moLob, moLvb, moSoa, moSva, moSob, moSvb = get_mo_value(ao)
@@ -219,7 +218,7 @@ def get_ab(mf, mo_energy=None, mo_coeff=None, mo_occ=None):
                                      with_s=True):
                 if ni.collinear[0] == 'm':
                     rho = ni.eval_rho(mol, ao, dm0, mask, xctype, hermi=1, with_lapl=False)
-                    eval_xc = ni.mcfun_eval_xc_adapter(mf.xc)
+                    eval_xc = ni.mcfun_eval_xc_adapter(mf.xc, max_memory)
                     fxc = eval_xc(mf.xc, rho, deriv=2, xctype=xctype)[2]
                     wfxc = weight * fxc
                     moLoa, moLva, moLob, moLvb, moSoa, moSva, moSob, moSvb = get_mo_value(ao)
@@ -284,7 +283,7 @@ def get_ab(mf, mo_energy=None, mo_coeff=None, mo_occ=None):
                                      with_s=True):
                 if ni.collinear[0] == 'm':
                     rho = ni.eval_rho(mol, ao, dm0, mask, xctype, hermi=1, with_lapl=False)
-                    eval_xc = ni.mcfun_eval_xc_adapter(mf.xc)
+                    eval_xc = ni.mcfun_eval_xc_adapter(mf.xc, max_memory)
                     fxc = eval_xc(mf.xc, rho, deriv=2, xctype=xctype)[2]
                     wfxc = weight * fxc
                     moLoa, moLva, moLob, moLvb, moSoa, moSva, moSob, moSvb = get_mo_value(ao)
@@ -414,7 +413,7 @@ class TDA(TDBase):
         e_threshold += self.deg_eia_thresh
 
         idx = numpy.where(e_ia <= e_threshold)[0]
-        x0 = numpy.zeros((idx.size, nov))
+        x0 = numpy.zeros((idx.size, nov), dtype=numpy.complex128)
         for i, j in enumerate(idx):
             x0[i, j] = 1  # Koopmans' excitations
         return x0

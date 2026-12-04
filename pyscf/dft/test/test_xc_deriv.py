@@ -521,8 +521,12 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual(xc1.sum(), 19.977512805950784, 9)
         self.assertAlmostEqual(abs(ref[1] - xc1).max(), 0, 9)
 
-    @unittest.skipIf(not (hasattr(dft, 'xcfun') and dft.xcfun.MAX_DERIV_ORDER > 3), 'xcfun order')
     def test_xcfun_gga_deriv4(self):
+        if not hasattr(dft, 'xcfun'):
+            raise unittest.SkipTest('XCFun not available.')
+        if dft.xcfun.MAX_DERIV_ORDER <= 3:
+            raise unittest.SkipTest('XCFun MAX_DERIV_ORDER <= 3.')
+
         rho1 = rho[:,:4].copy()
         xc1 = dft.xcfun.eval_xc_eff('PBE', rho1, deriv=4)
         self.assertAlmostEqual(xc1.sum(), -1141.356286780069, 9)
@@ -531,8 +535,12 @@ class KnownValues(unittest.TestCase):
         xc1 = dft.xcfun.eval_xc_eff('PBE', rho1, deriv=4)
         self.assertAlmostEqual(xc1.sum(), -615.116081052867, 9)
 
-    @unittest.skipIf(not (hasattr(dft, 'xcfun') and dft.xcfun.MAX_DERIV_ORDER > 3), 'xcfun order')
     def test_xcfun_gga_deriv4_finite_diff(self):
+        if not hasattr(dft, 'xcfun'):
+            raise unittest.SkipTest('XCFun not available.')
+        if dft.xcfun.MAX_DERIV_ORDER <= 3:
+            raise unittest.SkipTest('XCFun MAX_DERIV_ORDER <= 3.')
+
         xctype = 'GGA'
         deriv = 4
         nvar = 4
@@ -599,6 +607,19 @@ class KnownValues(unittest.TestCase):
         equiv_indices = equiv_diagonal_indices(nabla_idx, order)
         for (idx, equiv_idx) in zip(indices, equiv_indices):
             self.assertTrue((idx == equiv_idx).all())
+
+    def test_spin_chain_rule_and_inverse(self):
+        rng = np.random.default_rng(12)
+        chain = np.array([[1, 1], [1, -1]])
+        for order in (1, 2, 3, 4):
+            with self.subTest(order=order):
+                original = rng.normal(size=(2, 3)*order+(7,))
+                expected = original.copy()
+                for axis in range(0, 2*order, 2):
+                    expected = np.moveaxis(np.tensordot(chain, expected, axes=(1, axis)), 0, axis)
+                actual = xc_deriv.ts2ud(original.copy())
+                np.testing.assert_allclose(actual, expected, atol=1e-12)
+                np.testing.assert_allclose(xc_deriv.ud2ts(actual.copy()), original, atol=1e-12)
 
 if __name__ == "__main__":
     print("Test xc_deriv")

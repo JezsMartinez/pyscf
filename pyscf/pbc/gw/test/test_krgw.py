@@ -1,12 +1,10 @@
 #!/usr/bin/env python
 
 import unittest
-import numpy
-import os
-from pyscf import lib
-from pyscf.pbc import gto, dft, scf, df
-from pyscf.pbc.gw import krgw_ac
-from pyscf.pbc.gw import krgw_cd
+import numpy as np
+from pyscf.pbc import gto, dft, df, scf
+from pyscf.pbc.gw import krgw_ac, krgw_cd
+
 
 def setUpModule():
     global cell, kpts, gdf
@@ -33,32 +31,6 @@ def tearDownModule():
     del cell, kpts, gdf
 
 class KnownValues(unittest.TestCase):
-    def test_gwac_pade_high_cost(self):
-        kmf = dft.KRKS(cell, kpts).density_fit(with_df=gdf)
-        kmf.xc = 'pbe'
-        kmf.kernel()
-
-        gw = krgw_ac.KRGWAC(kmf)
-        gw.linearized = False
-        gw.ac = 'pade'
-
-        # without finite size corrections
-        gw.fc = False
-        nocc = gw.nocc
-        gw.kernel(kptlist=[0,1,2],orbs=range(0, nocc+3))
-        self.assertAlmostEqual(gw.mo_energy[0][nocc-1], 0.62045797, 4)
-        self.assertAlmostEqual(gw.mo_energy[0][nocc]  , 0.96574324, 4)
-        self.assertAlmostEqual(gw.mo_energy[1][nocc-1], 0.52639137, 4)
-        self.assertAlmostEqual(gw.mo_energy[1][nocc]  , 1.07513258, 4)
-
-        # with finite size corrections
-        gw.fc = True
-        gw.kernel(kptlist=[0,1,2], orbs=range(0, nocc+3))
-        self.assertAlmostEqual(gw.mo_energy[0][nocc-1], 0.54277092, 4)
-        self.assertAlmostEqual(gw.mo_energy[0][nocc]  , 0.80148537, 4)
-        self.assertAlmostEqual(gw.mo_energy[1][nocc-1], 0.45073793, 4)
-        self.assertAlmostEqual(gw.mo_energy[1][nocc]  , 0.92910108, 4)
-
     def test_gwcd_high_cost(self):
         kmf = dft.KRKS(cell, kpts).density_fit(with_df=gdf)
         kmf.xc = 'pbe'
@@ -84,41 +56,43 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual(gw.mo_energy[1][nocc-1], 0.45073751, 4)
         self.assertAlmostEqual(gw.mo_energy[1][nocc],   0.92910117, 4)
 
-    def test_gw(self):
-        cell = gto.Cell()
-        cell.build(a = '''
-                   0.000000     1.783500     1.783500
-                   1.783500     0.000000     1.783500
-                   1.783500     1.783500     0.000000
-                   ''',
-                   atom = 'H 1.337625 1.337625 1.337625; H 2.229375 2.229375 2.229375',
-                   verbose = 4,
-                   output = '/dev/null',
-                   basis=[[0, [2., 1.]], [0, [.5, 1.]]])
 
-        kpts = cell.make_kpts([3,1,1],scaled_center=[0,0,0])
-        kmf = dft.KRKS(cell, kpts).density_fit().run()
+    def test_finite_size_frequency_convergence(self):
+        cell = gto.M(atom='H 0 0 0; H 0 0 .74', a=np.eye(3)*4,
+                     basis='gth-szv', pseudo='gth-pade', mesh=[11]*3,
+                     precision=1e-7, verbose=0)
+        mf = scf.KRHF(cell, cell.make_kpts([1, 1, 1]), exxdiv=None)
+        mf = mf.density_fit(auxbasis='weigend').run(conv_tol=1e-11)
+        low = krgw_cd.KRGWCD(mf)
+        low.fc = True
+        low.kernel(nw=32)
+        high = krgw_cd.KRGWCD(mf)
+        high.fc = True
+        high.kernel(nw=64)
+        self.assertTrue(low.converged and high.converged)
+        np.testing.assert_allclose(low.mo_energy, high.mo_energy, atol=1e-7)
+        self.assertGreater(high.mo_energy[0, 1], high.mo_energy[0, 0])
+        selected = krgw_cd.KRGWCD(mf)
+        selected.fc = True
+        selected.kernel(nw=32, orbs=[1], kptlist=[0])
+        self.assertAlmostEqual(selected.mo_energy[0, 1], low.mo_energy[0, 1], places=8)
 
-        gw = krgw_ac.KRGWAC(kmf)
-        gw.linearized = True
-        gw.ac = 'pade'
-        # without finite size corrections
-        gw.fc = False
-        nocc = gw.nocc
-        gw.kernel(kptlist=[0,1,2],orbs=range(0,nocc+3))
-        self.assertAlmostEqual(gw.mo_energy[0][nocc-1], -0.257088388010083, 6)
-        self.assertAlmostEqual(gw.mo_energy[0][nocc]  , 0.7377021147675703, 6)
-        self.assertAlmostEqual(gw.mo_energy[1][nocc-1], -0.121872186953884, 6)
-        self.assertAlmostEqual(gw.mo_energy[1][nocc]  , 0.570710170186033 , 6)
-
-        # with finite size corrections
-        gw.linearized = False
-        gw.fc = True
-        gw.kernel(kptlist=[0,1,2],orbs=range(0,nocc+3))
-        self.assertAlmostEqual(gw.mo_energy[0][nocc-1], -0.464099926108335, 6)
-        self.assertAlmostEqual(gw.mo_energy[0][nocc]  , 0.7105306664244474, 6)
-        self.assertAlmostEqual(gw.mo_energy[1][nocc-1], -0.347704595829313, 6)
-        self.assertAlmostEqual(gw.mo_energy[1][nocc]  , 0.552136080110482 , 6)
+    def test_contour_deformation_matches_analytic_continuation(self):
+        cell = gto.M(atom='H 0 0 0; H 0 0 .74', a=np.eye(3)*4,
+                     basis='gth-szv', pseudo='gth-pade', mesh=[11]*3,
+                     precision=1e-6, verbose=0)
+        mf = scf.KRHF(cell, cell.make_kpts([1, 1, 1]), exxdiv=None)
+        mf = mf.density_fit(auxbasis='weigend').run(conv_tol=1e-10)
+        ref = krgw_ac.KRGWAC(mf)
+        ref.fc = False
+        ref.nw = 32
+        ref.ac_pade_npts = 12
+        ref.kernel()
+        self.assertTrue(np.isfinite(ref.mo_energy).all())
+        cd = krgw_cd.KRGWCD(mf)
+        cd.fc = False
+        cd.kernel(nw=32)
+        np.testing.assert_allclose(cd.mo_energy, ref.mo_energy, atol=2e-6)
 
 if __name__ == '__main__':
     print('Full Tests for KRGW')

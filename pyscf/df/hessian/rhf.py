@@ -39,10 +39,9 @@ import scipy.linalg
 from pyscf import lib
 from pyscf.lib import logger
 from pyscf import ao2mo
-from pyscf import df
 from pyscf.hessian import rhf as rhf_hess
 from pyscf.df.grad.rhf import (_int3c_wrapper, _gen_metric_solver,
-                               LINEAR_DEP_THRESHOLD)
+                               _make_auxmol, LINEAR_DEP_THRESHOLD)
 
 def _pinv(a, lindep=LINEAR_DEP_THRESHOLD):
     '''Similar to pinv (v1.7.0) with atol=lindep and rtol=0'''
@@ -80,9 +79,7 @@ def _partial_hess_ejk(hessobj, mo_energy=None, mo_coeff=None, mo_occ=None,
     dme0 = numpy.einsum('pi,qi,i->pq', mocc, mocc, mo_energy[mo_occ>0]) * 2
 
     with_df = hessobj.base.with_df
-    auxmol = with_df.auxmol
-    if auxmol is None:
-        auxmol = df.addons.make_auxmol(with_df.mol, with_df.auxbasis)
+    auxmol = _make_auxmol(with_df, mol)
     naux = auxmol.nao
     nbas = mol.nbas
     auxslices = auxmol.aoslice_by_atom()
@@ -105,15 +102,17 @@ def _partial_hess_ejk(hessobj, mo_energy=None, mo_coeff=None, mo_occ=None,
     int2c_ip1 = auxmol.intor('int2c2e_ip1', aosym='s1')
 
     rhoj0_P = 0
-    if hessobj.max_memory*.8e6/8 < naux*nocc*(nocc+nao):
-        raise RuntimeError('Memory not enough. You need to increase mol.max_memory')
-    rhok0_Pl_ = np.empty((naux,nao,nocc))
+    if with_k:
+        if hessobj.max_memory*.8e6/8 < naux*nocc*(nocc+nao):
+            raise RuntimeError('Memory not enough. You need to increase mol.max_memory')
+        rhok0_Pl_ = np.empty((naux,nao,nocc))
     for i, (shl0, shl1, p0, p1) in enumerate(aoslices):
         int3c = get_int3c((shl0, shl1, 0, nbas, 0, auxmol.nbas))
         rhoj0_P += np.einsum('klp,kl->p', int3c, dm0[p0:p1])
-        tmp = lib.einsum('ijp,jk->pik', int3c, mocc_2)
-        tmp = solve_j2c(tmp.reshape(naux,-1))
-        rhok0_Pl_[:,p0:p1] = tmp.reshape(naux,p1-p0,nocc)
+        if with_k:
+            tmp = lib.einsum('ijp,jk->pik', int3c, mocc_2)
+            tmp = solve_j2c(tmp.reshape(naux,-1))
+            rhok0_Pl_[:,p0:p1] = tmp.reshape(naux,p1-p0,nocc)
         int3c = tmp = None
     rhoj0_P = solve_j2c(rhoj0_P)
 
@@ -183,12 +182,13 @@ def _partial_hess_ejk(hessobj, mo_energy=None, mo_coeff=None, mo_occ=None,
 
     if hessobj.auxbasis_response > 1:
         get_int3c_ipip2 = _int3c_wrapper(mol, auxmol, 'int3c2e_ipip2', 's1')
-        rhok0_P__ = lib.einsum('plj,li->pij', rhok0_Pl_, mocc_2)
-        rho2c_0 = lib.einsum('pij,qji->pq', rhok0_P__, rhok0_P__)
         int2c_inv = _pinv(int2c, lindep=LINEAR_DEP_THRESHOLD)
         int2c_ipip1 = auxmol.intor('int2c2e_ipip1', aosym='s1')
         int2c_ip_ip  = lib.einsum('xpq,qr,ysr->xyps', int2c_ip1, int2c_inv, int2c_ip1)
         int2c_ip_ip -= auxmol.intor('int2c2e_ip1ip2', aosym='s1').reshape(3,3,naux,naux)
+        if with_k:
+            rhok0_P__ = lib.einsum('plj,li->pij', rhok0_Pl_, mocc_2)
+            rho2c_0 = lib.einsum('pij,qji->pq', rhok0_P__, rhok0_P__)
     int2c = solve_j2c = None
 
     get_int3c_ipvip1 = _int3c_wrapper(mol, auxmol, 'int3c2e_ipvip1', 's1')
@@ -382,9 +382,7 @@ def _gen_jk(hessobj, mo_coeff, mo_occ, chkfile=None, atmlst=None,
         atmlst = range(mol.natm)
 
     with_df = hessobj.base.with_df
-    auxmol = with_df.auxmol
-    if auxmol is None:
-        auxmol = df.addons.make_auxmol(with_df.mol, with_df.auxbasis)
+    auxmol = _make_auxmol(with_df, mol)
     nbas = mol.nbas
     auxslices = auxmol.aoslice_by_atom()
     aux_loc = auxmol.ao_loc
@@ -491,32 +489,3 @@ class Hessian(rhf_hess.Hessian):
     make_h1 = make_h1
 
 #TODO: Insert into DF class
-
-
-if __name__ == '__main__':
-    from pyscf import gto
-    from pyscf import scf
-
-    mol = gto.Mole()
-    mol.verbose = 0
-    mol.output = None
-    mol.atom = [
-        [1 , (1. ,  0.     , 0.000)],
-        [1 , (0. ,  1.     , 0.000)],
-        [1 , (0. , -1.517  , 1.177)],
-        [1 , (0. ,  1.517  , 1.177)] ]
-    mol.basis = '631g'
-    mol.unit = 'B'
-    mol.build()
-    mf = scf.RHF(mol).density_fit()
-    mf.conv_tol = 1e-14
-    mf.scf()
-    n3 = mol.natm * 3
-    hobj = Hessian(mf)
-    e2 = hobj.kernel()
-    ref = scf.RHF(mol).run().Hessian().kernel()
-    print(abs(e2-ref).max())
-    print(lib.finger(e2) - 0.7232739558365785)
-    e2 = hobj.set(auxbasis_response=2).kernel()
-    print(abs(e2-ref).max())
-    print(lib.finger(e2) - 0.72321237584876141)

@@ -22,10 +22,10 @@ import numpy as np
 from itertools import product
 from pyscf import lib
 from pyscf.lib import logger
-from pyscf.lib.parameters import LOOSE_ZERO_TOL, LARGE_DENOM  # noqa
+from pyscf.lib.parameters import LOOSE_ZERO_TOL, LARGE_DENOM
 from pyscf.pbc.lib import kpts_helper
 from pyscf.pbc.mp.kmp2 import (get_frozen_mask, get_nocc, get_nmo,
-                               padded_mo_coeff, padding_k_idx)  # noqa
+                               padded_mo_coeff, padding_k_idx)
 
 #einsum = np.einsum
 einsum = lib.einsum
@@ -81,10 +81,10 @@ def cc_Fov(t1,t2,eris,kconserv):
 
 ### Eqs. (40)-(41) "lambda"
 
-def Loo(t1,t2,eris,kconserv):
+def Loo(t1,t2,eris,kconserv, Foo=None):
     nkpts, nocc, nvir = t1.shape
     fov = eris.fock[:,:nocc,nocc:]
-    Lki = cc_Foo(t1,t2,eris,kconserv)
+    Lki = cc_Foo(t1,t2,eris,kconserv) if Foo is None else Foo.copy()
     for ki in range(nkpts):
         Lki[ki] += einsum('kc,ic->ki',fov[ki],t1[ki])
         for kl in range(nkpts):
@@ -92,10 +92,10 @@ def Loo(t1,t2,eris,kconserv):
             Lki[ki] +=  -einsum('lkic,lc->ki',eris.ooov[kl,ki,ki],t1[kl])
     return Lki
 
-def Lvv(t1,t2,eris,kconserv):
+def Lvv(t1,t2,eris,kconserv, Fvv=None):
     nkpts, nocc, nvir = t1.shape
     fov = eris.fock[:,:nocc,nocc:]
-    Lac = cc_Fvv(t1,t2,eris,kconserv)
+    Lac = cc_Fvv(t1,t2,eris,kconserv) if Fvv is None else Fvv.copy()
     for ka in range(nkpts):
         Lac[ka] += -einsum('kc,ka->ac',fov[ka],t1[ka])
         for kk in range(nkpts):

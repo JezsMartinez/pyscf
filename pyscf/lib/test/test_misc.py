@@ -14,10 +14,22 @@
 # limitations under the License.
 
 import unittest
+from types import SimpleNamespace
+from unittest import mock
 import numpy
 from pyscf import lib
+from pyscf.lib import misc
 
 class KnownValues(unittest.TestCase):
+    def test_windows_support_dll_candidates_prefer_bundled_names(self):
+        self.assertEqual(misc._dll_deps['libxc_itrf'], [('libxc', 'xc')])
+        self.assertEqual(misc._dll_deps['libxcfun_itrf'], [('libxcfun', 'xcfun')])
+
+        fallback = object()
+        with mock.patch.object(misc, 'load_library', side_effect=[OSError, fallback]) as load:
+            self.assertIs(misc._load_dependency(('libxc', 'xc')), fallback)
+        self.assertEqual([call.args[0] for call in load.call_args_list], ['libxc', 'xc'])
+
     def test_call_in_background_skip(self):
         def bg_raise():
             def raise1():
@@ -93,6 +105,49 @@ class KnownValues(unittest.TestCase):
         mol = gto.M()
         mf = mol.GKS(xc='pbe')
         pickle.loads(pickle.dumps(mf))
+
+    def test_exceptions_bound_by_package(self):
+        # lib.exceptions must be bound by pyscf/lib/__init__.py itself. It used
+        # to resolve only because pyscf.gto.mole imports it, so a freshly
+        # executed pyscf.lib lacked the attribute and code doing
+        # "raise lib.exceptions.WfnSymmetryError" raised AttributeError instead.
+        # pytest --import-mode=importlib re-imports the package that way.
+        import importlib
+        spec = importlib.util.find_spec('pyscf.lib')
+        fresh = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(fresh)
+        self.assertTrue(hasattr(fresh, 'exceptions'))
+
+    def test_background_error_propagates_on_exit(self):
+        def fail():
+            raise ValueError('background computation failed')
+        with self.assertRaisesRegex(lib.ThreadRuntimeError, 'background computation failed'):
+            with lib.call_in_background(fail, sync=False) as evaluate:
+                evaluate()
+
+    def test_temporary_attributes_restore_after_error(self):
+        obj = SimpleNamespace(value=3)
+        with self.assertRaisesRegex(ValueError, 'abort'):
+            with lib.temporary_env(obj, value=5, new_value=7):
+                self.assertEqual((obj.value, obj.new_value), (5, 7))
+                with lib.temporary_env(obj, value=11):
+                    self.assertEqual(obj.value, 11)
+                self.assertEqual(obj.value, 5)
+                raise ValueError('abort')
+        self.assertEqual(obj.value, 3)
+        self.assertFalse(hasattr(obj, 'new_value'))
+
+    def test_hdf5_options_restore_and_readonly(self):
+        with lib.NamedTemporaryFile(suffix='.h5') as tmp:
+            filename = tmp.name
+            with lib.h5filewrite_options(libver='latest'):
+                with lib.H5FileWrap(filename, 'w') as f:
+                    f['values'] = numpy.arange(5)
+            # A write-only driver option must not leak into a read-only open.
+            with lib.h5filewrite_options(driver='core', backing_store=False):
+                with lib.H5FileWrap(filename, 'r') as f:
+                    self.assertNotEqual(f.driver, 'core')
+                    numpy.testing.assert_array_equal(f['values'], numpy.arange(5))
 
 
 if __name__ == "__main__":

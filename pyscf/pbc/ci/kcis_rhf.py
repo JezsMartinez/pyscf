@@ -155,7 +155,7 @@ def cis_matvec_singlet(cis, vector, kshift, eris=None):
     r = cis.vector_to_amplitudes(vector)
 
     # Should use Fock diagonal elements to build (e_a - e_i) matrix
-    epsilons = [eris.fock[k].diagonal().real for k in range(nkpts)]
+    epsilons = [np.asarray(eris.fock[k].diagonal(), order='C') for k in range(nkpts)]
 
     Hr = np.zeros_like(r)
     for ki in range(nkpts):
@@ -544,7 +544,7 @@ class _CIS_ERIS:
                     (nkpts, nkpts, nkpts, nvir, nocc, nocc, nvir), dtype=dtype
                 )
 
-                for (ikp, ikq, ikr) in khelper.symm_map.keys():
+                for (ikp, ikq, ikr) in khelper.symm_map:
                     iks = kconserv[ikp, ikq, ikr]
                     eri_kpt = fao2mo(
                         (mo_coeff[ikp], mo_coeff[ikq], mo_coeff[ikr], mo_coeff[iks]),
@@ -671,30 +671,3 @@ def _init_cis_df_eris(cis, eris):
     log.timer_debug1("transforming DF-CIS integrals", *cput0)
 
     return eris
-
-
-if __name__ == "__main__":
-    from pyscf.pbc import gto, ci
-
-    cell = gto.Cell()
-    cell.atom = """
-    C 0.000000000000   0.000000000000   0.000000000000
-    C 1.685068664391   1.685068664391   1.685068664391
-    """
-    cell.basis = "gth-szv"
-    cell.pseudo = "gth-pade"
-    cell.a = """
-    0.000000000, 3.370137329, 3.370137329
-    3.370137329, 0.000000000, 3.370137329
-    3.370137329, 3.370137329, 0.000000000"""
-    cell.unit = "B"
-    cell.verbose = 7
-    cell.build()
-
-    # Running HF and MP2 with 1x1x2 Monkhorst-Pack k-point mesh
-    kmf = scf.KRHF(cell, kpts=cell.make_kpts([1, 1, 2]), exxdiv=None)
-    ehf = kmf.kernel()
-
-    mycis = ci.KCIS(kmf)
-    e_cis, v_cis = mycis.kernel(nroots=1, kptlist=[0])
-    print(e_cis[0] - 0.2239201285373249)

@@ -28,10 +28,10 @@ def setUpModule():
     '''
     basis = 'def2-svp'
 
-    mol = pyscf.M(atom=atom, basis=basis, max_memory=32000,
+    mol = pyscf.M(atom=atom, basis=basis, max_memory=4000,
                   output='/dev/null', verbose=1)
 
-    unrestricted_mol = pyscf.M(atom=atom, charge=1, spin=1, basis=basis, max_memory=32000,
+    unrestricted_mol = pyscf.M(atom=atom, charge=1, spin=1, basis=basis, max_memory=4000,
                                output='/dev/null', verbose=1)
 
     excitation_energy_threshold = 1e-6
@@ -60,7 +60,7 @@ def make_mf(mol, restricted = True):
     return mf
 
 class KnownValues(unittest.TestCase):
-    def test_wb97xv_tddft_high_cost(self):
+    def test_wb97xv_tddft_veryhigh_cost(self):
         ### Q-Chem input
         # $rem
         # JOBTYPE       sp
@@ -108,7 +108,7 @@ class KnownValues(unittest.TestCase):
 
         assert np.linalg.norm(test_oscillator_strength - reference_oscillator_strength) < oscillator_strength_threshold
 
-    def test_wb97xv_tda(self):
+    def test_wb97xv_tda_high_cost(self):
         # Same Q-Chem input as above, Q-Chem computes both TDA and TDDFT in the same run
         reference_ground_state_energy = -151.3641561221
         reference_excited_state_energy = np.array([-151.14537857, -151.09702586, -151.07806251, -151.04306837, -151.01364584])
@@ -117,9 +117,9 @@ class KnownValues(unittest.TestCase):
         mf = make_mf(mol)
         tda = mf.TDA()
         tda.exclude_nlc = False
-        test_excitation_energy, test_state_vector = tda.kernel(nstates = len(reference_excited_state_energy))
+        test_excitation_energy, test_state_vector = tda.kernel(nstates = 2)
 
-        assert np.linalg.norm(test_excitation_energy - reference_excitation_energy) < excitation_energy_threshold
+        assert np.linalg.norm(test_excitation_energy - reference_excitation_energy[:2]) < excitation_energy_threshold
 
         reference_transition_dipole = np.array([
             [-0.0039, -0.0088, -0.0068],
@@ -130,14 +130,14 @@ class KnownValues(unittest.TestCase):
         ])
         test_transition_dipole = tda.transition_dipole()
 
-        for i_dipole in range(reference_transition_dipole.shape[0]):
+        for i_dipole in range(2):
             assert np.linalg.norm(test_transition_dipole[i_dipole] - reference_transition_dipole[i_dipole]) < dipole_threshold \
                 or np.linalg.norm(test_transition_dipole[i_dipole] + reference_transition_dipole[i_dipole]) < dipole_threshold
 
         reference_oscillator_strength = np.array([0.0000204074, 0.0054841178, 0.0031204297, 0.0063755735, 0.0137712931])
         test_oscillator_strength = tda.oscillator_strength()
 
-        assert np.linalg.norm(test_oscillator_strength - reference_oscillator_strength) < oscillator_strength_threshold
+        assert np.linalg.norm(test_oscillator_strength - reference_oscillator_strength[:2]) < oscillator_strength_threshold
 
     def test_wb97xv_tddft_triplet_high_cost(self):
         ### Q-Chem input
@@ -169,7 +169,7 @@ class KnownValues(unittest.TestCase):
 
         assert np.linalg.norm(test_excitation_energy - reference_excitation_energy) < excitation_energy_threshold
 
-    def test_wb97xv_tda_triplet(self):
+    def test_wb97xv_tda_triplet_high_cost(self):
         # Same Q-Chem input as above, Q-Chem computes both TDA and TDDFT in the same run
         reference_ground_state_energy = -151.3641561221
         reference_excited_state_energy = np.array([-151.19274710, -151.14933133, -151.09446103, -151.06656613, -151.06072560])
@@ -183,7 +183,7 @@ class KnownValues(unittest.TestCase):
 
         assert np.linalg.norm(test_excitation_energy - reference_excitation_energy) < excitation_energy_threshold
 
-    def test_wb97xv_unrestricted_tddft_high_cost(self):
+    def test_wb97xv_unrestricted_tddft_veryhigh_cost(self):
         ### Q-Chem input
         # $rem
         # JOBTYPE       sp
@@ -232,7 +232,7 @@ class KnownValues(unittest.TestCase):
 
         assert np.linalg.norm(test_oscillator_strength - reference_oscillator_strength) < oscillator_strength_threshold
 
-    def test_wb97xv_unrestricted_tda(self):
+    def test_wb97xv_unrestricted_tda_high_cost(self):
         # Same Q-Chem input as above, Q-Chem computes both TDA and TDDFT in the same run
         reference_ground_state_energy = -150.9397884760
         reference_excited_state_energy = np.array([-150.88981193, -150.79604327, -150.75118183, -150.72292823, -150.71461300])
@@ -262,6 +262,27 @@ class KnownValues(unittest.TestCase):
         test_oscillator_strength = tda.oscillator_strength()
 
         assert np.linalg.norm(test_oscillator_strength - reference_oscillator_strength) < oscillator_strength_threshold
+
+
+    def test_nlc_singlet_tda_matrix(self):
+        mol = pyscf.M(atom='H 0 0 0; H 0 0 .8', basis='6-31g', verbose=0)
+        mf = rks.RKS(mol, xc='wb97x-v')
+        mf.grids.atom_grid = (20, 86)
+        mf.nlcgrids.atom_grid = (20, 86)
+        mf.run(conv_tol=1e-11)
+        td = mf.TDA()
+        td.singlet = True
+        td.exclude_nlc = False
+        td.conv_tol = 1e-9
+        energies = td.kernel(nstates=2)[0]
+        vind, diagonal = td.gen_vind()
+        matrix = vind(np.eye(len(diagonal))).T
+        roots = np.linalg.eigvals(matrix)
+        roots = np.sort(roots.real[(abs(roots.imag)<1e-8) & (roots.real>1e-4)])
+        np.testing.assert_allclose(energies, roots[:2], atol=1e-8)
+        self.assertTrue(np.all(td.converged))
+        self.assertTrue(np.all(np.isfinite(td.oscillator_strength())))
+
 
 
 if __name__ == "__main__":

@@ -14,8 +14,8 @@
 # limitations under the License.
 
 import unittest
-import tempfile
-from pyscf import lib, gto, scf
+import numpy as np
+from pyscf import lib, gto, scf, mcscf
 from pyscf.tools import molden
 
 def setUpModule():
@@ -37,7 +37,7 @@ def tearDownModule():
 
 class KnownValues(unittest.TestCase):
     def test_dump_scf(self):
-        ftmp = tempfile.NamedTemporaryFile()
+        ftmp = lib.NamedTemporaryFile()
         fname = ftmp.name
         molden.dump_scf(mf, fname)
         res = molden.read(fname)
@@ -45,7 +45,7 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual(abs(mf.mo_coeff-mo_coeff).max(), 0, 12)
 
     def test_dump_uhf(self):
-        ftmp = tempfile.NamedTemporaryFile()
+        ftmp = lib.NamedTemporaryFile()
         fname = ftmp.name
         with lib.temporary_env(mol, spin=2, charge=2):
             mf = scf.UHF(mol).run()
@@ -57,7 +57,7 @@ class KnownValues(unittest.TestCase):
             self.assertAlmostEqual(abs(mf.mo_coeff[1]-mo_coeff[1]).max(), 0, 12)
 
     def test_dump_cartesian_gto_orbital(self):
-        ftmp = tempfile.NamedTemporaryFile()
+        ftmp = lib.NamedTemporaryFile()
         fname = ftmp.name
         with lib.temporary_env(mol, cart=True, symmetry=False):
             mf = scf.UHF(mol).run()
@@ -69,7 +69,7 @@ class KnownValues(unittest.TestCase):
             self.assertAlmostEqual(abs(mf.mo_coeff[1]-mo_coeff[1]).max(), 0, 12)
 
     def test_dump_cartesian_gto_symm_orbital(self):
-        ftmp = tempfile.NamedTemporaryFile()
+        ftmp = lib.NamedTemporaryFile()
         fname = ftmp.name
 
         pmol = mol.copy()
@@ -83,7 +83,7 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual(abs(mf.mo_coeff-mo_coeff).max(), 0, 12)
 
     def test_basis_not_sorted(self):
-        with tempfile.NamedTemporaryFile('w') as ftmp:
+        with lib.NamedTemporaryFile('w') as ftmp:
             ftmp.write('''\
 [Molden Format]
 made by pyscf v[2.4.0]
@@ -129,6 +129,50 @@ Ne   1   10     0.00000000000000     0.00000000000000     0.00000000000000
             ftmp.flush()
             mol = molden.load(ftmp.name)[0]
         self.assertEqual(mol._bas[:,1].tolist(), [0, 0, 0, 1, 1, 2, 0])
+
+
+    def test_unrestricted_checkpoint(self):
+        mol = gto.M(atom='Li 0 0 0', basis='sto-3g', spin=1, verbose=0)
+        with lib.NamedTemporaryFile() as chkfile, lib.NamedTemporaryFile() as moldenfile:
+            chk = chkfile.name
+            output = moldenfile.name
+            mf = scf.UHF(mol)
+            mf.chkfile = chk
+            mf.run(conv_tol=1e-12)
+            molden.from_chkfile(output, chk)
+            restored, energy, coeff, occ, _, _ = molden.load(output)
+            self.assertEqual(restored.nelec, mol.nelec)
+            np.testing.assert_allclose(coeff, mf.mo_coeff, atol=1e-12)
+            np.testing.assert_allclose(occ, mf.mo_occ, atol=1e-12)
+            np.testing.assert_allclose(energy, mf.mo_energy, atol=1e-10)
+
+    def test_custom_checkpoint_key(self):
+        mol = gto.M(atom='He 0 0 0', basis='6-31g', verbose=0)
+        mf = scf.RHF(mol).run()
+        with lib.NamedTemporaryFile() as chkfile, lib.NamedTemporaryFile() as moldenfile:
+            chk = chkfile.name
+            output = moldenfile.name
+            scf.chkfile.save_mol(mol, chk)
+            scf.chkfile.dump(chk, 'orbitals', {'mo_coeff': mf.mo_coeff,
+                                            'mo_energy': mf.mo_energy, 'mo_occ': mf.mo_occ})
+            molden.from_chkfile(output, chk, key='orbitals/mo_coeff')
+            _, energy, coeff, occ, _, _ = molden.load(output)
+            np.testing.assert_allclose(coeff, mf.mo_coeff, atol=1e-12)
+            np.testing.assert_allclose(energy, mf.mo_energy, atol=1e-10)
+            np.testing.assert_allclose(occ, mf.mo_occ, atol=1e-12)
+
+    def test_cas_natural_orbitals(self):
+        mol = gto.M(atom='H 0 0 0; H 0 0 1.4', basis='6-31g', verbose=0)
+        mc = mcscf.CASSCF(scf.RHF(mol).run(), 2, 2).run()
+        ref = mc.make_rdm1()
+        with lib.NamedTemporaryFile() as moldenfile:
+            output = moldenfile.name
+            molden.from_mcscf(mc, output, cas_natorb=True)
+            _, _, coeff, occ, _, _ = molden.load(output)
+            # Molden occupations are printed to five decimal places.
+            bound = 5.1e-6 * np.linalg.norm(coeff, 2)**2
+            np.testing.assert_allclose((coeff*occ) @ coeff.T, ref, atol=bound, rtol=0)
+            self.assertAlmostEqual(np.sum(occ), mol.nelectron, places=10)
 
 if __name__ == "__main__":
     print("Full Tests for molden")

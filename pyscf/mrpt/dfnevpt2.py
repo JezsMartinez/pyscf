@@ -16,7 +16,6 @@
 # Authors: Bhavnesh Jangid <jangidbhavnesh@uchicago.edu>
 
 import ctypes
-import tempfile
 import numpy as np
 from functools import reduce
 from pyscf import lib
@@ -95,7 +94,7 @@ def _dfnevpt2_eris_outcore(mc, mo_coeff, with_df):
     bufs1 = bufpp = None
     t1 = log.timer('density fitting ao2mo step-1', *t0)
 
-    # Step-2.1: from the transfomed (L|pq), build papa
+    # Step-2.1: from the transformed (L|pq), build papa
     mem_now = lib.current_memory()[0]
     nblk = int(max(8, min(nmo, ((max_memory-mem_now)*1e6/8-bufpa.size)/(ncas**2*nmo))))
     bufs1 = np.empty((nblk,ncas,nmo,ncas))
@@ -110,7 +109,7 @@ def _dfnevpt2_eris_outcore(mc, mo_coeff, with_df):
     bufs1 = bufpa = None
     t1 = log.timer('density fitting papa step-2.1', *t1)
 
-    # Step-2.2: from the transfomed (L|pq), build ppaa
+    # Step-2.2: from the transformed (L|pq), build ppaa
     mem_now = lib.current_memory()[0]
     nblk = int(max(8, min(nmo, (max_memory-mem_now)*1e6/8/(nmo*naoaux+ncas**2*nmo))))
     bufs1 = np.empty((nblk,nmo,naoaux))
@@ -126,9 +125,9 @@ def _dfnevpt2_eris_outcore(mc, mo_coeff, with_df):
     bufs1 = bufs2 = buf = None
     t1 = log.timer('density fitting ppaa step-2.2', *t1)
 
-    # Step-3: from the transfomed (L|pq), build pacv and cvcv
+    # Step-3: from the transformed (L|pq), build pacv and cvcv
     tmpdir = lib.param.TMPDIR
-    cvcvfile = tempfile.NamedTemporaryFile(dir=tmpdir)
+    cvcvfile = lib.NamedTemporaryFile(dir=tmpdir)
     # Edge cases
     if ncore * nvir == 0 or ncore * nvir == 0:
         f5 = lib.H5TmpFile(cvcvfile.name, 'w')
@@ -179,7 +178,8 @@ def _mem_usage(ncore, ncas, nmo):
     incore = outcore + cvcv*8/1e6
     return incore, outcore
 
-def _ERIS(mc, mo, with_df, method='incore'):
+def _ERIS(mc, mo, with_df, method='incore', *, allow_fallback=False):
+    '''Build DF integrals. Return None on insufficient memory if fallback is allowed.'''
     ncore = mc.ncore
     ncas = mc.ncas
     nmo = mo.shape[1]
@@ -188,12 +188,10 @@ def _ERIS(mc, mo, with_df, method='incore'):
     moc = mo[:, :ncore]
     mov = mo[:, ncore+ncas:]
 
-    max_memory = max(4000, 0.9*mc.max_memory-lib.current_memory()[0])
-
+    avail_memory = 0.9*mc.max_memory - lib.current_memory()[0]
+    max_memory = max(4000, avail_memory)
     mem_incore, mem_outcore = _mem_usage(ncore, ncas, nmo)
-    mem_now = lib.current_memory()[0]
-    if (method == 'incore' and with_df is not None and
-        (mem_incore+mem_now < mc.max_memory*.9)):
+    if method == 'incore' and with_df is not None and mem_incore < avail_memory:
         papa = with_df.ao2mo([mo, moa, mo, moa], compact=False)
         ppaa = with_df.ao2mo([mo, mo, moa, moa], compact=False)
         pacv = with_df.ao2mo([mo, moa, moc, mov], compact=False)
@@ -201,8 +199,10 @@ def _ERIS(mc, mo, with_df, method='incore'):
         papa = papa.reshape(nmo, ncas, nmo, ncas)
         ppaa = ppaa.reshape(nmo, nmo, ncas, ncas)
         pacv = pacv.reshape(nmo, ncas, ncore, nvir)
-    elif with_df is not None and (mem_outcore < max_memory):
+    elif with_df is not None and mem_outcore < max_memory:
         papa, ppaa, pacv, cvcv = _dfnevpt2_eris_outcore(mc, mo, with_df)
+    elif allow_fallback:
+        return None
     else:
         raise RuntimeError('DF-NEVPT2 ERIs cannot be constructed with the available memory %d MB'
                            % (max_memory))

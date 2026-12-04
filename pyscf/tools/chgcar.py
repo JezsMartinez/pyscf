@@ -76,18 +76,20 @@ def density(cell, outfile, dm, nx=60, ny=60, nz=60, resolution=RESOLUTION):
 
     '''
     cc = CHGCAR(cell, nx=nx, ny=ny, nz=nz, resolution=resolution)
+    is_pbc = isinstance(cell, pbcgto.cell.Cell)
+    cell = cc.mol
 
     coords = cc.get_coords()
     ngrids = cc.get_ngrids()
     blksize = min(8000, ngrids)
     rho = numpy.empty(ngrids)
     for ip0, ip1 in lib.prange(0, ngrids, blksize):
-        if isinstance(cell, pbcgto.cell.Cell):
+        if is_pbc:
             ao = cell.pbc_eval_gto('GTOval', coords[ip0:ip1])
         else:
             ao = cell.eval_gto('GTOval', coords[ip0:ip1])
         rho[ip0:ip1] = lib.einsum('pi,ij,pj->p', ao, dm, ao)
-    rho = rho.reshape(nx,ny,nz)
+    rho = rho.reshape(cc.nx,cc.ny,cc.nz)
 
     cc.write(rho, outfile)
 
@@ -132,18 +134,20 @@ def orbital(cell, outfile, coeff, nx=60, ny=60, nz=60, resolution=RESOLUTION):
 
     '''
     cc = CHGCAR(cell, nx=nx, ny=ny, nz=nz, resolution=resolution)
+    is_pbc = isinstance(cell, pbcgto.cell.Cell)
+    cell = cc.mol
 
     coords = cc.get_coords()
     ngrids = cc.get_ngrids()
     blksize = min(8000, ngrids)
     orb_on_grid = numpy.empty(ngrids)
     for ip0, ip1 in lib.prange(0, ngrids, blksize):
-        if isinstance(cell, pbcgto.cell.Cell):
+        if is_pbc:
             ao = cell.pbc_eval_gto('GTOval', coords[ip0:ip1])
         else:
             ao = cell.eval_gto('GTOval', coords[ip0:ip1])
         orb_on_grid[ip0:ip1] = numpy.dot(ao, coeff)
-    orb_on_grid = orb_on_grid.reshape(nx,ny,nz)
+    orb_on_grid = orb_on_grid.reshape(cc.nx,cc.ny,cc.nz)
 
     cc.write(orb_on_grid, outfile, comment='Orbital value in real space (1/Bohr^3)')
 
@@ -152,6 +156,7 @@ class CHGCAR(cubegen.Cube):
     '''  Read-write of the Vasp CHGCAR files  '''
     def __init__(self, cell, nx=60, ny=60, nz=60, resolution=RESOLUTION,
                  margin=BOX_MARGIN):
+        self.mol = cell
         if not isinstance(cell, pbcgto.cell.Cell):
             coord = cell.atom_coords()
             box = numpy.max(coord,axis=0) - numpy.min(coord,axis=0) + margin*2
@@ -163,10 +168,10 @@ class CHGCAR(cubegen.Cube):
                             'available for Molecule. Lattice (in Bohr)\n'
                             '%s\nand FFT grids %s are applied.',
                             self.box, (nx,ny,nz))
-            self.mol = cell
-            cell = cell.view(pbcgto.Cell)
+            self.mol = cell.copy()
+            cell = self.mol.view(pbcgto.Cell)
             if (isinstance(cell.unit, str) and
-                cell.unit.startswith(('B','b','au','AU'))):
+                    cell.unit.startswith(('B','b','au','AU'))):
                 cell.a = self.box
             else:
                 cell.a = self.box * lib.param.BOHR
@@ -183,7 +188,7 @@ class CHGCAR(cubegen.Cube):
         self.boxorig = numpy.zeros(3)
         self.vol = cell.vol
 
-    def get_coords(self) :
+    def get_coords(self):
         """  Result: set of coordinates to compute a field which is to be stored
         in the file.
         """
@@ -208,9 +213,9 @@ class CHGCAR(cubegen.Cube):
         field = field * self.vol
 
         boxA = self.box * lib.param.BOHR
-        atomList= [cell.atom_pure_symbol(i) for i in range(cell.natm)]
+        atomList = [cell.atom_pure_symbol(i) for i in range(cell.natm)]
         Axyz = zip(atomList, cell.atom_coords().tolist())
-        Axyz = sorted(Axyz, key = lambda x: x[0])
+        Axyz = sorted(Axyz, key=lambda x: x[0])
         swappedCoords = [(vec[1]+self.boxorig) * lib.param.BOHR for vec in Axyz]
         vaspAtomicInfo = collections.Counter([xyz[0] for xyz in Axyz])
         vaspAtomicInfo = sorted(vaspAtomicInfo.items())
@@ -221,8 +226,8 @@ class CHGCAR(cubegen.Cube):
             f.write('%14.8f %14.8f %14.8f \n' % (boxA[0,0],boxA[0,1],boxA[0,2]))
             f.write('%14.8f %14.8f %14.8f \n' % (boxA[1,0],boxA[1,1],boxA[1,2]))
             f.write('%14.8f %14.8f %14.8f \n' % (boxA[2,0],boxA[2,1],boxA[2,2]))
-            f.write(''.join(['%5.3s'%atomN[0] for atomN in vaspAtomicInfo]) + '\n')
-            f.write(''.join(['%5d'%atomN[1] for atomN in vaspAtomicInfo]) + '\n')
+            f.write(''.join(['%5.3s' % atomN[0] for atomN in vaspAtomicInfo]) + '\n')
+            f.write(''.join(['%5d' % atomN[1] for atomN in vaspAtomicInfo]) + '\n')
             f.write('Cartesian \n')
             for ia in range(cell.natm):
                 f.write(' %14.8f %14.8f %14.8f\n' % tuple(swappedCoords[ia]))
@@ -237,13 +242,3 @@ class CHGCAR(cubegen.Cube):
 
     def read(self, chgcar_file):
         raise NotImplementedError
-
-
-if __name__ == '__main__':
-    from pyscf.pbc import scf
-    from pyscf.tools import chgcar
-    cell = gto.M(atom='H 0 0 0; H 0 0 1', a=numpy.eye(3)*3)
-    mf = scf.RHF(cell).run()
-    chgcar.density(cell, 'h2.CHGCAR', mf.make_rdm1()) #makes total density
-    chgcar.orbital(cell, 'h2_mo1.CHGCAR', mf.mo_coeff[:,0]) # makes mo#1 (sigma)
-    chgcar.orbital(cell, 'h2_mo2.CHGCAR', mf.mo_coeff[:,1]) # makes mo#2 (sigma*)

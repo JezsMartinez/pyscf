@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-# Copyright 2014-2022 The PySCF Developers. All Rights Reserved.
+# Copyright 2014-2026 The PySCF Developers. All Rights Reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -31,7 +31,7 @@ from pyscf.dft import r_numint
 
 
 @lib.with_doc(gks.get_veff.__doc__)
-def get_veff(ks, mol=None, dm=None, dm_last=0, vhf_last=0, hermi=1):
+def get_veff(ks, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
     if ks.do_nlc():
         raise NotImplementedError(f'NLC functional {ks.xc} + {ks.nlc}')
     return gks.get_veff(ks, mol, dm, dm_last, vhf_last, hermi)
@@ -70,8 +70,6 @@ class KohnShamDFT(rks.KohnShamDFT):
         logger.info(self, 'collinear = %s', self._numint.collinear)
         if self._numint.collinear[0] == 'm':
             logger.info(self, 'mcfun spin_samples = %s', self._numint.spin_samples)
-            logger.info(self, 'mcfun collinear_thrd = %s', self._numint.collinear_thrd)
-            logger.info(self, 'mcfun collinear_samples = %s', self._numint.collinear_samples)
         return self
 
     get_veff = gks.get_veff

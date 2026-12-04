@@ -33,7 +33,7 @@ from pyscf.scf import addons
 from pyscf.scf import hf_symm, uhf_symm, ghf_symm
 from pyscf.scf import hf, rohf, uhf, dhf
 # import _response_functions to load gen_response methods in SCF class
-from pyscf.scf import _response_functions  # noqa
+from pyscf.scf import _response_functions
 from pyscf.soscf import ciah
 from pyscf import __config__
 
@@ -46,8 +46,10 @@ def expmat(a):
 
 # kwarg with_symmetry is required the stability analysis. It controls whether
 # the stability analysis can break the point group symmetry.
+# NLC can be omitted in the approximate SOSCF Hessian. Stability analysis
+# must request with_nlc=True to use the full orbital Hessian.
 def gen_g_hop_rhf(mf, mo_coeff, mo_occ, fock_ao=None, h1e=None,
-                  with_symmetry=True):
+                  with_symmetry=True, with_nlc=False):
     mo_coeff0 = mo_coeff
     mol = mf.mol
     if getattr(mf, '_scf', None) and mf._scf.mol != mol:
@@ -90,7 +92,7 @@ def gen_g_hop_rhf(mf, mo_coeff, mo_occ, fock_ao=None, h1e=None,
         g[sym_forbid] = 0
         h_diag[sym_forbid] = 0
     vind = mf.gen_response(mo_coeff, mo_occ, singlet=None, hermi=1,
-                           with_nlc=False)
+                           with_nlc=with_nlc)
 
     def h_op(x):
         x = x.reshape(nvir,nocc)
@@ -114,44 +116,90 @@ def gen_g_hop_rhf(mf, mo_coeff, mo_occ, fock_ao=None, h1e=None,
     return g.reshape(-1), h_op, h_diag.reshape(-1)
 
 def gen_g_hop_rohf(mf, mo_coeff, mo_occ, fock_ao=None, h1e=None,
-                   with_symmetry=True):
+                   with_symmetry=True, with_nlc=False):
+    mol = mf.mol
+    mo_coeff0 = mo_coeff
+    if getattr(mf, '_scf', None) and mf._scf.mol != mol:
+        # TODO: construct vind with dual-basis treatment
+        mo_coeff = addons.project_mo_nr2nr(mf._scf.mol, mo_coeff, mol)
+
     if getattr(fock_ao, 'focka', None) is None:
+        if getattr(mf, '_scf', None) and mf._scf.mol != mol:
+            h1e = mf.get_hcore(mol)
         dm0 = mf.make_rdm1(mo_coeff, mo_occ)
         fock_ao = mf.get_fock(h1e, dm=dm0)
-    fock_ao = fock_ao.focka, fock_ao.fockb
+        focka = reduce(numpy.dot, (mo_coeff.conj().T, fock_ao.focka, mo_coeff))
+        fockb = reduce(numpy.dot, (mo_coeff.conj().T, fock_ao.fockb, mo_coeff))
+    else:
+        focka = reduce(numpy.dot, (mo_coeff0.conj().T, fock_ao.focka, mo_coeff0))
+        fockb = reduce(numpy.dot, (mo_coeff0.conj().T, fock_ao.fockb, mo_coeff0))
     mo_occa = occidxa = mo_occ > 0
-    mo_occb = occidxb = mo_occ ==2
-    ug, uh_op, uh_diag = gen_g_hop_uhf(mf, (mo_coeff,)*2, (mo_occa,mo_occb),
-                                       fock_ao, None, with_symmetry)
-
+    mo_occb = occidxb = mo_occ == 2
     viridxa = ~occidxa
     viridxb = ~occidxb
     uniq_var_a = viridxa[:,None] & occidxa
     uniq_var_b = viridxb[:,None] & occidxb
     uniq_ab = uniq_var_a | uniq_var_b
     nmo = mo_coeff.shape[-1]
-    nocca = numpy.count_nonzero(mo_occa)
-    nvira = nmo - nocca
+    orboa = mo_coeff[:,occidxa]
+    orbob = mo_coeff[:,occidxb]
+    orbva = mo_coeff[:,viridxa]
+    orbvb = mo_coeff[:,viridxb]
 
-    def sum_ab(x):
-        x1 = numpy.zeros((nmo,nmo), dtype=x.dtype)
-        x1[uniq_var_a]  = x[:nvira*nocca]
-        x1[uniq_var_b] += x[nvira*nocca:]
-        return x1[uniq_ab]
+    g = numpy.zeros_like(focka)
+    g[uniq_var_a] = focka[uniq_var_a]
+    g[uniq_var_b] += fockb[uniq_var_b]
+    g = g[uniq_ab]
+    ea = focka.diagonal().real
+    eb = fockb.diagonal().real
+    h_diag = numpy.zeros_like(focka.real)
+    h_diag[uniq_var_a] = (ea[:,None] - ea)[uniq_var_a]
+    h_diag[uniq_var_b] += (eb[:,None] - eb)[uniq_var_b]
+    h_diag = h_diag[uniq_ab]
 
-    g = sum_ab(ug)
-    h_diag = sum_ab(uh_diag)
+    if with_symmetry and mol.symmetry:
+        orbsym = hf_symm.get_orbsym(mol, mo_coeff)
+        sym_forbid = (orbsym[:,None] != orbsym)[uniq_ab]
+        g[sym_forbid] = 0
+        h_diag[sym_forbid] = 0
+
+    gmat = hf.unpack_uniq_var(g, mo_occ)
+    vind = mf.gen_response((mo_coeff,)*2, (mo_occa, mo_occb),
+                           hermi=1, with_nlc=with_nlc)
+
     def h_op(x):
+        if with_symmetry and mol.symmetry:
+            x = x.copy()
+            x[sym_forbid] = 0
         x1 = numpy.zeros((nmo,nmo), dtype=x.dtype)
-        # unpack ROHF rotation parameters
         x1[uniq_ab] = x
-        x1 = numpy.hstack((x1[uniq_var_a],x1[uniq_var_b]))
-        return sum_ab(uh_op(x1))
+        x1a = x1[uniq_var_a].reshape(orbva.shape[1], orboa.shape[1])
+        x1b = x1[uniq_var_b].reshape(orbvb.shape[1], orbob.shape[1])
+        d1a = reduce(numpy.dot, (orbva, x1a, orboa.conj().T))
+        d1b = reduce(numpy.dot, (orbvb, x1b, orbob.conj().T))
+        dm1 = numpy.array((d1a+d1a.conj().T, d1b+d1b.conj().T))
+        v1a, v1b = vind(dm1)
+
+        # Keep the shared rotation's oo/vv contributions for each spin.
+        kappa = hf.unpack_uniq_var(x, mo_occ)
+        hmat_a = focka.dot(kappa) - kappa.dot(focka)
+        hmat_b = fockb.dot(kappa) - kappa.dot(fockb)
+        hmat_a += reduce(numpy.dot, (mo_coeff.conj().T, v1a, mo_coeff))
+        hmat_b += reduce(numpy.dot, (mo_coeff.conj().T, v1b, mo_coeff))
+        hx = numpy.zeros_like(hmat_a)
+        hx[uniq_var_a] = hmat_a[uniq_var_a]
+        hx[uniq_var_b] += hmat_b[uniq_var_b]
+        # Transport the moving-frame gradient back to the reference frame.
+        hx += .5 * (kappa.dot(gmat) - gmat.dot(kappa))
+        hx = hx[uniq_ab]
+        if with_symmetry and mol.symmetry:
+            hx[sym_forbid] = 0
+        return hx
 
     return g, h_op, h_diag
 
 def gen_g_hop_uhf(mf, mo_coeff, mo_occ, fock_ao=None, h1e=None,
-                  with_symmetry=True):
+                  with_symmetry=True, with_nlc=False):
     mol = mf.mol
     mo_coeff0 = mo_coeff
     if getattr(mf, '_scf', None) and mf._scf.mol != mol:
@@ -203,7 +251,7 @@ def gen_g_hop_uhf(mf, mo_coeff, mo_occ, fock_ao=None, h1e=None,
         g[sym_forbid] = 0
         h_diag[sym_forbid] = 0
 
-    vind = mf.gen_response(mo_coeff, mo_occ, hermi=1, with_nlc=False)
+    vind = mf.gen_response(mo_coeff, mo_occ, hermi=1, with_nlc=with_nlc)
 
     def h_op(x):
         if with_symmetry and mol.symmetry:
@@ -231,7 +279,7 @@ def gen_g_hop_uhf(mf, mo_coeff, mo_occ, fock_ao=None, h1e=None,
     return g, h_op, h_diag
 
 def gen_g_hop_ghf(mf, mo_coeff, mo_occ, fock_ao=None, h1e=None,
-                  with_symmetry=True):
+                  with_symmetry=True, with_nlc=False):
     mol = mf.mol
     occidx = numpy.where(mo_occ==1)[0]
     viridx = numpy.where(mo_occ==0)[0]
@@ -259,7 +307,7 @@ def gen_g_hop_ghf(mf, mo_coeff, mo_occ, fock_ao=None, h1e=None,
         g[sym_forbid] = 0
         h_diag[sym_forbid] = 0
 
-    vind = mf.gen_response(mo_coeff, mo_occ, hermi=1, with_nlc=False)
+    vind = mf.gen_response(mo_coeff, mo_occ, hermi=1, with_nlc=with_nlc)
 
     def h_op(x):
         x = x.reshape(nvir,nocc)
@@ -280,8 +328,9 @@ def gen_g_hop_ghf(mf, mo_coeff, mo_occ, fock_ao=None, h1e=None,
     return g.reshape(-1), h_op, h_diag.reshape(-1)
 
 def gen_g_hop_dhf(mf, mo_coeff, mo_occ, fock_ao=None, h1e=None,
-                  with_symmetry=False):
-    return gen_g_hop_ghf(mf, mo_coeff, mo_occ, fock_ao, h1e, with_symmetry)
+                  with_symmetry=False, with_nlc=False):
+    return gen_g_hop_ghf(mf, mo_coeff, mo_occ, fock_ao, h1e,
+                         with_symmetry, with_nlc=with_nlc)
 
 
 # Dual basis for gradients and hessian
@@ -484,6 +533,7 @@ def kernel(mf, mo_coeff=None, mo_occ=None, dm=None,
     # call mf._scf.get_hcore, mf._scf.get_ovlp because they might be overloaded
     h1e = mf._scf.get_hcore(mol)
     s1e = mf._scf.get_ovlp(mol)
+    x_orth = mf._scf.check_linear_dependency(s1e, log)
 
     if mo_coeff is not None and mo_occ is not None:
         dm = mf.make_rdm1(mo_coeff, mo_occ)
@@ -501,7 +551,7 @@ def kernel(mf, mo_coeff=None, mo_occ=None, dm=None,
             dm = mf.get_init_guess(mf._scf.mol, mf.init_guess)
         vhf = mf._scf.get_veff(mol, dm)
         fock = mf.get_fock(h1e, s1e, vhf, dm, level_shift_factor=0)
-        mo_energy, mo_coeff = mf.eig(fock, s1e)
+        mo_energy, mo_coeff = mf.eig(fock, s1e, x=x_orth)
         mo_occ = mf.get_occ(mo_energy, mo_coeff)
         dm, dm_last = mf.make_rdm1(mo_coeff, mo_occ), dm
         vhf = mf._scf.get_veff(mol, dm, dm_last=dm_last, vhf_last=vhf)
@@ -546,7 +596,7 @@ def kernel(mf, mo_coeff=None, mo_occ=None, dm=None,
         fock = mf.get_fock(h1e, s1e, vhf, dm, level_shift_factor=0)
         # NOTE: DO NOT change the initial guess mo_occ, mo_coeff
         if mf.verbose >= logger.DEBUG:
-            mo_energy, mo_tmp = mf.eig(fock, s1e)
+            mo_energy, mo_tmp = mf.eig(fock, s1e, x=x_orth)
             mf.get_occ(mo_energy, mo_tmp)
             # call mf._scf.energy_tot for dft, because the (dft).get_veff step saved _exc in mf._scf
         e_tot = mf._scf.energy_tot(dm, h1e, vhf)
@@ -655,6 +705,8 @@ class _CIAH_SOSCF:
     }
 
     def __init__(self, mf):
+        assert not mf.istype('_SmearingSCF'), \
+            'Smearing with second order SCF is not supported'
         self.__dict__.update(mf.__dict__)
         self._scf = mf
 
@@ -1019,71 +1071,3 @@ def _force_Ex_Ey_degeneracy_(dr, orbsym):
             else:
                 dr[Ex[:,None] & Ex] = dr_y
     return dr
-
-
-if __name__ == '__main__':
-    from pyscf import scf
-
-    mol = gto.Mole()
-    mol.verbose = 0
-    mol.atom = [
-        ['H', ( 1.,-1.    , 0.   )],
-        ['H', ( 0.,-1.    ,-1.   )],
-        ['H', ( 1.,-0.5   ,-1.   )],
-        ['H', ( 0., 1.    , 1.   )],
-        ['H', ( 0., 0.5   , 1.   )],
-        ['H', ( 1., 0.    ,-1.   )],
-    ]
-
-    mol.basis = '6-31g'
-    mol.build()
-
-    nmo = mol.nao_nr()
-    m = newton(scf.RHF(mol))
-    e0 = m.kernel()
-
-#####################################
-    mol.basis = '6-31g'
-    mol.spin = 2
-    mol.build(0, 0)
-    m = scf.RHF(mol)
-    m.max_cycle = 1
-    #m.verbose = 5
-    m.scf()
-    e1 = kernel(newton(m), m.mo_coeff, m.mo_occ, max_cycle=50, verbose=5)[1]
-
-    m = scf.UHF(mol)
-    m.max_cycle = 1
-    #m.verbose = 5
-    m.scf()
-    e2 = kernel(newton(m), m.mo_coeff, m.mo_occ, max_cycle=50, verbose=5)[1]
-
-    m = scf.UHF(mol)
-    m.max_cycle = 1
-    #m.verbose = 5
-    m.scf()
-    nrmf = scf.density_fit(newton(m), 'weigend')
-    nrmf.max_cycle = 50
-    nrmf.conv_tol = 1e-8
-    nrmf.conv_tol_grad = 1e-5
-    #nrmf.verbose = 5
-    e4 = nrmf.kernel()
-
-    m = scf.density_fit(scf.UHF(mol), 'weigend')
-    m.max_cycle = 1
-    #m.verbose = 5
-    m.scf()
-    nrmf = scf.density_fit(newton(m), 'weigend')
-    nrmf.max_cycle = 50
-    nrmf.conv_tol_grad = 1e-5
-    e5 = nrmf.kernel()
-
-    m = newton(scf.GHF(mol))
-    e6 = m.kernel()
-
-    print(e0 - -2.93707955256)
-    print(e1 - -2.99456398848)
-    print(e2 - -2.99663808314)
-    print(e4 - -2.99663808186)
-    print(e5 - -2.99634506072)
-    print(e6 - -3.002844505604826)

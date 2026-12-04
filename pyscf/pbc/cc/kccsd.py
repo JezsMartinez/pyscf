@@ -27,9 +27,9 @@ from pyscf.pbc import scf
 from pyscf.cc import gccsd
 from pyscf.cc import ccsd
 from pyscf.pbc.mp.kmp2 import (get_frozen_mask, get_nmo, get_nocc,
-                               padded_mo_coeff, padding_k_idx)  # noqa
+                               padded_mo_coeff, padding_k_idx)
 from pyscf.pbc.cc import kintermediates as imdk
-from pyscf.lib.parameters import LOOSE_ZERO_TOL, LARGE_DENOM  # noqa
+from pyscf.lib.parameters import LOOSE_ZERO_TOL, LARGE_DENOM
 from pyscf.pbc.lib import kpts_helper
 
 DEBUG = False
@@ -330,6 +330,8 @@ def spin2spatial(tx, orbspin, kconserv):
 
 
 class GCCSD(gccsd.GCCSD):
+    _keys = {'kpts', 'khelper'}
+
     def __init__(self, mf, frozen=None, mo_coeff=None, mo_occ=None):
         assert (isinstance(mf, scf.khf.KSCF))
         if not isinstance(mf, scf.kghf.KGHF):
@@ -391,7 +393,7 @@ class GCCSD(gccsd.GCCSD):
         return self.emp2, t1, t2
 
     def ccsd(self, t1=None, t2=None, eris=None, **kwargs):
-        if eris is None: eris = self.ao2mo(self.mo_coeff)
+        if eris is None: eris = self._get_eris()
         e_corr, self.t1, self.t2 = ccsd.CCSD.ccsd(self, t1, t2, eris)
         if getattr(eris, 'orbspin', None) is not None:
             self.t1 = lib.tag_array(self.t1, orbspin=eris.orbspin)
@@ -405,6 +407,8 @@ class GCCSD(gccsd.GCCSD):
     def ao2mo(self, mo_coeff=None):
         nkpts = self.nkpts
         nmo = self.nmo
+        if self._eris_file_writing is not None:
+            raise NotImplementedError('eris_file for KGCCSD')
         mem_incore = nkpts**3 * nmo**4 * 8 / 1e6
         mem_now = lib.current_memory()[0]
 
@@ -417,7 +421,7 @@ class GCCSD(gccsd.GCCSD):
         from pyscf.pbc.cc import kccsd_t
         if t1 is None: t1 = self.t1
         if t2 is None: t2 = self.t2
-        if eris is None: eris = self.ao2mo(self.mo_coeff)
+        if eris is None: eris = self._get_eris()
         return kccsd_t.kernel(self, eris, t1, t2, self.verbose)
 
     def amplitudes_to_vector(self, t1, t2):
@@ -803,31 +807,3 @@ class _IMDS:
 
 
 scf.kghf.KGHF.CCSD = lib.class_as_method(KGCCSD)
-
-
-if __name__ == '__main__':
-    from pyscf.pbc import gto
-
-    cell = gto.Cell()
-    cell.atom='''
-    C 0.000000000000   0.000000000000   0.000000000000
-    C 1.685068664391   1.685068664391   1.685068664391
-    '''
-    cell.basis = 'gth-szv'
-    cell.pseudo = 'gth-pade'
-    cell.a = '''
-    0.000000000, 3.370137329, 3.370137329
-    3.370137329, 0.000000000, 3.370137329
-    3.370137329, 3.370137329, 0.000000000'''
-    cell.unit = 'B'
-    cell.verbose = 5
-    cell.build()
-
-    # Running HF and CCSD with 1x1x2 Monkhorst-Pack k-point mesh
-    kmf = scf.KRHF(cell, kpts=cell.make_kpts([1,1,2]), exxdiv=None)
-    ehf = kmf.kernel()
-    kmf = scf.addons.convert_to_ghf(kmf)
-
-    mycc = KGCCSD(kmf)
-    ecc, t1, t2 = mycc.kernel()
-    print(ecc - -0.155298393321855)

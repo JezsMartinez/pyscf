@@ -648,7 +648,7 @@ class _LPDFTMix(_LPDFT):
         """
         adiabat_ci = [
             np.tensordot(
-                self.si_pdft[irrep_slice, irrep_slice],
+                self.si_pdft[irrep_slice, irrep_slice].T,
                 np.asarray(ci_mcscf[irrep_slice]),
                 axes=1,
             )
@@ -686,7 +686,7 @@ def linear_multi_state(mc, weights=(0.5, 0.5), **kwargs):
         mc = mc.state_average(weights=weights, **kwargs)
 
     else:
-        base_name = mc.__class__.bases__[0].__name__
+        base_name = mc.__class__.__bases__[0].__name__
 
     mcbase_class = mc.__class__
 
@@ -724,7 +724,7 @@ def linear_multi_state_mix(mc, fcisolvers, weights=(0.5, 0.5), **kwargs):
         raise RuntimeError("already a StateAverageMCSCF solver")
 
     else:
-        base_name = mc.__class__.bases__[0].__name__
+        base_name = mc.__class__.__bases__[0].__name__
 
     mcbase_class = mc.__class__
 
@@ -733,36 +733,3 @@ def linear_multi_state_mix(mc, fcisolvers, weights=(0.5, 0.5), **kwargs):
 
     LPDFT.__name__ = "LIN" + base_name
     return LPDFT(mc)
-
-
-if __name__ == "__main__":
-    from pyscf import gto, scf
-    from pyscf import mcpdft
-    from pyscf.csf_fci import csf_solver
-
-    mol = gto.M(
-        atom="""H 0 0 0
-                       H 1.5 0 0""",
-        basis="sto-3g",
-        verbose=5,
-        spin=0,
-        unit="AU",
-        symmetry=True,
-    )
-
-    mf = scf.RHF(mol).run()
-
-    mc = mcpdft.CASSCF(mf, "tPBE", 2, 2, grids_level=6)
-    mc.fcisolver = csf_solver(mol, smult=1)
-
-    N_STATES = 2
-
-    mc = mc.state_average(
-        [
-            1.0 / float(N_STATES),
-        ]
-        * N_STATES
-    )
-
-    sc = linear_multi_state(mc)
-    sc.kernel()

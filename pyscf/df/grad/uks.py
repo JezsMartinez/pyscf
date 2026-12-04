@@ -49,7 +49,7 @@ def get_veff(ks_grad, mol=None, dm=None):
                 ni, mol, grids, mf.xc, dm,
                 max_memory=max_memory, verbose=ks_grad.verbose)
         if mf.do_nlc():
-            if ni.libxc.is_nlc(mf.xc):
+            if ni.is_nlc(mf.xc):
                 xc = mf.xc
             else:
                 xc = mf.nlc
@@ -64,7 +64,7 @@ def get_veff(ks_grad, mol=None, dm=None):
                 ni, mol, grids, mf.xc, dm,
                 max_memory=max_memory, verbose=ks_grad.verbose)
         if mf.do_nlc():
-            if ni.libxc.is_nlc(mf.xc):
+            if ni.is_nlc(mf.xc):
                 xc = mf.xc
             else:
                 xc = mf.nlc
@@ -74,12 +74,13 @@ def get_veff(ks_grad, mol=None, dm=None):
             vxc += vnlc
     t0 = logger.timer(ks_grad, 'vxc', *t0)
 
-    if not ni.libxc.is_hybrid_xc(mf.xc):
+    if not ni.is_hybrid_xc(mf.xc):
         vj = ks_grad.get_j(mol, dm)
         vxc += vj[0] + vj[1]
         if ks_grad.auxbasis_response:
             e1_aux = vj.aux.sum ((0,1))
     else:
+        """
         omega, alpha, hyb = ni.rsh_and_hybrid_coeff(mf.xc, spin=mol.spin)
         vj, vk = ks_grad.get_jk(mol, dm)
         if ks_grad.auxbasis_response:
@@ -94,6 +95,40 @@ def get_veff(ks_grad, mol=None, dm=None):
         if ks_grad.auxbasis_response:
             e1_aux = vj.aux.sum ((0,1))
             e1_aux -= numpy.trace (vk.aux, axis1=0, axis2=1)
+        """
+        omega, alpha, hyb = ni.rsh_and_hybrid_coeff(mf.xc, spin=mol.spin)
+        if omega == 0: # Don't erase the .aux tags!
+            vj, vk = ks_grad.get_jk(mol, dm)
+            vk[:] *= hyb
+            if ks_grad.auxbasis_response:
+                vk.aux *= hyb
+        elif alpha == 0: # LR=0, only SR exchange
+            vj = ks_grad.get_j(mol, dm)
+            vk = ks_grad.get_k(mol, dm, omega=-omega)
+            vk[:] *= hyb
+            if ks_grad.auxbasis_response:
+                vk.aux *= hyb
+        elif hyb == 0: # SR=0, only LR exchange
+            vj = ks_grad.get_j(mol, dm)
+            vk = ks_grad.get_k(mol, dm, omega=omega)
+            vk[:] *= alpha
+            if ks_grad.auxbasis_response:
+                vk.aux *= alpha
+        else: # SR and LR exchange with different ratios
+            vj, vk = ks_grad.get_jk(mol, dm)
+            vk[:] *= hyb
+            if ks_grad.auxbasis_response:
+                vk.aux *= hyb
+            vklr = ks_grad.get_k(mol, dm, omega=omega)
+            vklr[:] *= (alpha - hyb)
+            if ks_grad.auxbasis_response:
+                vklr.aux *= (alpha - hyb)
+            vk[:] += vklr
+            vk.aux[:] += vklr.aux[:]
+        vxc += vj[0] + vj[1] - vk
+        if ks_grad.auxbasis_response:
+            e1_aux = vj.aux.sum((0,1))
+            e1_aux -= numpy.trace(vk.aux, axis1=0, axis2=1)
 
     if ks_grad.auxbasis_response:
         logger.debug1(ks_grad, 'sum(auxbasis response) %s', e1_aux.sum(axis=0))

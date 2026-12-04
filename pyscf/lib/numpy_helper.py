@@ -22,9 +22,9 @@ Extension to numpy and scipy
 
 import os
 import ctypes
-import math
 import numpy
 import numpy as np
+import scipy.linalg
 import scipy.special
 from pyscf.lib import misc
 from numpy import asarray  # For backward compatibility
@@ -153,10 +153,16 @@ def contract(subscripts, A, B, alpha=1, beta=0, out=None, **kwargs):
     if A.size < EINSUM_MAX_SIZE or B.size < EINSUM_MAX_SIZE:
         return _numpy_einsum(idx_str, A, B, alpha=alpha, beta=beta, out=out)
 
+    C_dtype = numpy.result_type(A, B)
     if EINSUM_BACKEND == 'pytblis':
+        # pytblis cannot apply alpha/beta when it has to fall back to numpy
+        # tensordot, and it requires the output to share the IEEE type of the
+        # inputs. Route these cases through numpy instead.
+        if ((out is not None and out.dtype != C_dtype) or
+                numpy.result_type(C_dtype, alpha, beta) != C_dtype):
+            return _numpy_einsum(idx_str, A, B, alpha=alpha, beta=beta, out=out)
         return pytblis.contract(idx_str, A, B, alpha=alpha, beta=beta, out=out)
 
-    C_dtype = numpy.result_type(A, B)
     if EINSUM_BACKEND =='pyscf-tblis' and C_dtype == numpy.double:
         # tblis is slow for complex type
         return tblis_einsum.contract(idx_str, A, B, alpha=alpha, beta=beta, out=out)
@@ -280,6 +286,37 @@ def contract(subscripts, A, B, alpha=1, beta=0, out=None, **kwargs):
         out[:] += C
     return out
 
+def _has_empty_operand(tensors):
+    # numpy.shape() only reads the .shape attribute, so HDF5-backed operands
+    # are not loaded here
+    for t in tensors:
+        if 0 in numpy.shape(t):
+            return True
+    return False
+
+def _empty_einsum_out_shape(scripts, tensors):
+    '''Output shape of a contraction that sums over a zero-length index, or None.
+
+    Some numpy einsum paths return NaN for empty operands with different
+    stride layouts, including a zero-stride operand backed by NaN storage.
+    Empty arrays may legally have zero strides; their backing storage should
+    not contribute to a sum over a zero-length index.
+    '''
+    idx_in, idx_out = scripts.split('->') if '->' in scripts else (scripts, None)
+    ranges = {}
+    for idx, t in zip(idx_in.split(','), tensors):
+        for i, n in zip(idx, numpy.shape(t)):
+            ranges[i] = n
+    if idx_out is None:             # numpy's implicit mode: unsorted scalars
+        counts = {}
+        for i in idx_in.replace(',', ''):
+            counts[i] = counts.get(i, 0) + 1
+        idx_out = ''.join(sorted(i for i, c in counts.items() if c == 1))
+    summed = set(idx_in.replace(',', '')) - set(idx_out)
+    if not any(ranges[i] == 0 for i in summed):
+        return None
+    return tuple(ranges[i] for i in idx_out)
+
 def einsum(scripts, *tensors, **kwargs):
     '''Perform a more efficient einsum via reshaping to a matrix multiply.
 
@@ -287,7 +324,28 @@ def einsum(scripts, *tensors, **kwargs):
     This assumes that each repeated index is actually summed (i.e. no 'i,i->i')
     and appears only twice (i.e. no 'ij,ik,il->jkl'). The output indices must
     be explicitly specified (i.e. 'ij,j->i' and not 'ij,j').
+
+    A contraction that sums over a zero-length index is returned as zeros
+    without being handed to the backend, avoiding spurious NaNs from empty
+    operands (see _empty_einsum_out_shape).
     '''
+    if '...' not in scripts and _has_empty_operand(tensors):
+        out_shape = _empty_einsum_out_shape(scripts.replace(' ', ''), tensors)
+        if out_shape is not None:
+            out = kwargs.get('out', None)
+            if out is None:
+                dtype = kwargs.get('dtype', None)
+                if dtype is None:
+                    dtype = numpy.result_type(*tensors)
+                return numpy.zeros(out_shape, dtype=dtype)
+            # alpha is irrelevant: the contracted value is zero
+            beta = kwargs.get('beta', 0)
+            if beta == 0:
+                out[...] = 0
+            elif beta != 1:
+                out *= beta
+            return out
+
     if EINSUM_BACKEND == 'pytblis':
         if 'optimize' in kwargs and kwargs['optimize'] is True:
             kwargs['optimize'] = 'optimal'
@@ -356,6 +414,11 @@ def pack_tril(mat, axis=-1, out=None):
 
     else:  # pack the leading two dimension
         assert (axis == 0)
+        if mat.shape[0] != mat.shape[1]:
+            raise ValueError('pack_tril with axis=0 requires the leading '
+                              'two dimensions to be square, got shape %s'
+                              % (mat.shape,))
+        nd = mat.shape[0]
         out = mat[numpy.tril_indices(nd)]
         return out
 
@@ -405,10 +468,17 @@ def unpack_tril(tril, filltriu=HERMITIAN, axis=-1, out=None):
     if (tril.dtype != numpy.double and tril.dtype != numpy.complex128):
         out = numpy.ndarray(shape, tril.dtype, buffer=out)
         idx, idy = numpy.tril_indices(nd)
+        is_complex = numpy.iscomplexobj(tril)
         if filltriu == ANTIHERMI:
-            out[...,idy,idx] = -tril
+            if is_complex:
+                out[...,idy,idx] = -tril.conj()
+            else:
+                out[...,idy,idx] = -tril
         else:
-            out[...,idy,idx] = tril
+            if is_complex and filltriu == HERMITIAN:
+                out[...,idy,idx] = tril.conj()
+            else:
+                out[...,idy,idx] = tril
         out[...,idx,idy] = tril
         return out
 
@@ -837,6 +907,13 @@ def ddot(a, b, alpha=1, c=None, beta=0):
     else:
         assert (c.shape == (m,n))
 
+    if (m == n and beta == 0 and trans_a != trans_b and k > m * 3
+            and a.ctypes.data == b.ctypes.data
+            and a.shape == b.shape and a.strides == b.strides
+            and a.flags.c_contiguous and c.flags.c_contiguous
+            and not numpy.shares_memory(a, c)):
+        return _dsyrk(trans_b, n, k, b, c, alpha, beta)
+
     return _dgemm(trans_a, trans_b, m, n, k, a, b, c, alpha, beta)
 
 def zdot(a, b, alpha=1, c=None, beta=0):
@@ -980,6 +1057,26 @@ def _dgemm(trans_a, trans_b, m, n, k, a, b, c, alpha=1, beta=0,
                        ctypes.c_int(offsetb), ctypes.c_int(offseta),
                        ctypes.c_int(offsetc),
                        b.ctypes.data_as(ctypes.c_void_p),
+                       a.ctypes.data_as(ctypes.c_void_p),
+                       c.ctypes.data_as(ctypes.c_void_p),
+                       ctypes.c_double(alpha), ctypes.c_double(beta))
+    return c
+
+def _dsyrk(trans, n, k, a, c, alpha=1, beta=0, offseta=0, offsetc=0):
+    if a.size == 0:
+        if beta == 0:
+            c[:] = 0
+        else:
+            c[:] *= beta
+        return c
+
+    assert (a.flags.c_contiguous)
+    assert (c.flags.c_contiguous)
+
+    _np_helper.NPdsyrk(ctypes.c_char(trans.encode('ascii')),
+                       ctypes.c_int(n), ctypes.c_int(k),
+                       ctypes.c_int(a.shape[1]), ctypes.c_int(c.shape[1]),
+                       ctypes.c_int(offseta), ctypes.c_int(offsetc),
                        a.ctypes.data_as(ctypes.c_void_p),
                        c.ctypes.data_as(ctypes.c_void_p),
                        ctypes.c_double(alpha), ctypes.c_double(beta))
@@ -1262,28 +1359,7 @@ def condense(opname, a, loc_x, loc_y=None):
         out[:,j] = op(tmp[:,j0:j1], axis=1)
     return out
 
-def expm(a):
-    '''Equivalent to scipy.linalg.expm'''
-    bs = [a.copy()]
-    n = 0
-    for n in range(1, 14):
-        bs.append(ddot(bs[-1], a))
-        radius = (2**(n*(n+2))*math.factorial(n+2)*1e-16) **((n+1.)/(n+2))
-        #print(n, radius, bs[-1].max(), -bs[-1].min())
-        if bs[-1].max() < radius and -bs[-1].min() < radius:
-            break
-
-    y = numpy.eye(a.shape[0])
-    fac = 1
-    for i, b in enumerate(bs):
-        fac *= i + 1
-        b *= (.5**(n*(i+1)) / fac)
-        y += b
-    buf, bs = bs[0], None
-    for i in range(n):
-        ddot(y, y, 1, buf, 0)
-        y, buf = buf, y
-    return y
+expm = scipy.linalg.expm
 
 def omatcopy(a, out=None):
     """Copies a matrix.
@@ -1748,3 +1824,22 @@ def groupby(labels, a, op='argmin'):
         return idx
     else:
         return a[idx]
+
+def stack_with_padding(arrays):
+    '''
+    Stack orbital coefficients, padding zeros to smaller arrays
+    '''
+    if not arrays:
+        raise ValueError("arrays must be a non-empty sequence")
+
+    max_nmo = max(a.shape[1] for a in arrays)
+    nao = arrays[0].shape[0]
+    dtype = numpy.result_type(*arrays)
+    out = numpy.empty((len(arrays), nao, max_nmo), dtype=dtype)
+
+    for k, a in enumerate(arrays):
+        nmo = a.shape[1]
+        out[k,:,:nmo] = a
+        if nmo < max_nmo:
+            out[k,:,nmo:] = 0
+    return out

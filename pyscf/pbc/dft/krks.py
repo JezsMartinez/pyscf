@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-# Copyright 2014-2019 The PySCF Developers. All Rights Reserved.
+# Copyright 2014-2026 The PySCF Developers. All Rights Reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -35,7 +35,7 @@ from pyscf.pbc.dft import rks
 from pyscf import __config__
 
 
-def get_veff(ks, cell=None, dm=None, dm_last=0, vhf_last=0, hermi=1,
+def get_veff(ks, cell=None, dm=None, dm_last=None, vhf_last=None, hermi=1,
              kpts=None, kpts_band=None):
     '''Coulomb + XC functional
 
@@ -73,10 +73,10 @@ def get_veff(ks, cell=None, dm=None, dm_last=0, vhf_last=0, hermi=1,
                             kpts, kpts_band, max_memory=max_memory)
     logger.info(ks, 'nelec by numeric integration = %s', n)
     if ks.do_nlc():
-        if ni.libxc.is_nlc(ks.xc):
+        if ni.is_nlc(ks.xc):
             xc = ks.xc
         else:
-            assert ni.libxc.is_nlc(ks.nlc)
+            assert ni.is_nlc(ks.nlc)
             xc = ks.nlc
         n, enlc, vnlc = ni.nr_nlc_vxc(cell, ks.nlcgrids, xc, dm, 0, hermi, kpts,
                                       max_memory=max_memory)
@@ -96,7 +96,7 @@ def get_veff(ks, cell=None, dm=None, dm_last=0, vhf_last=0, hermi=1,
         ecoul = None
         if ground_state:
             ecoul = np.einsum('Kij,Kji', dm, vj) * .5 * weight
-    if ni.libxc.is_hybrid_xc(ks.xc):
+    if ni.is_hybrid_xc(ks.xc):
         vxc -= .5 * vk
         if ground_state:
             exc -= np.einsum('Kij,Kji', dm, vk).real * .25 * weight
@@ -120,19 +120,21 @@ def energy_elec(mf, dm_kpts=None, h1e_kpts=None, vhf=None):
         vhf = mf.get_veff(mf.cell, dm_kpts)
 
     weight = 1./len(h1e_kpts)
-    e1 = weight * np.einsum('kij,kji', h1e_kpts, dm_kpts)
+    e1 = weight * np.einsum('kij,kji->', h1e_kpts, dm_kpts)
     ecoul = vhf.ecoul
-    exc = vhf.exc
-    tot_e = e1 + ecoul + exc
+    exc = vhf.exc.real
+    e2 = ecoul + exc
+    tot_e = e1 + e2
     mf.scf_summary['e1'] = e1.real
+    mf.scf_summary['e2'] = e2.real
     mf.scf_summary['coul'] = ecoul.real
-    mf.scf_summary['exc'] = exc.real
-    logger.debug(mf, 'E1 = %s  Ecoul = %s  Exc = %s', e1, ecoul, exc)
+    mf.scf_summary['exc'] = exc
+    logger.debug(mf, 'E1 = %s  E2 = %s  Ecoul = %s  Exc = %s', e1, e2, ecoul, exc)
     if khf.CHECK_COULOMB_IMAG and abs(ecoul.imag) > mf.cell.precision*10:
         logger.warn(mf, "Coulomb energy has imaginary part %s. "
                     "Coulomb integrals (e-e, e-N) may not converge !",
                     ecoul.imag)
-    return tot_e.real, ecoul.real + exc.real
+    return tot_e.real, e2
 
 def gen_response(mf, mo_coeff=None, mo_occ=None, singlet=None, hermi=0,
                  max_memory=None, with_nlc=True):
@@ -143,7 +145,7 @@ def gen_response(mf, mo_coeff=None, mo_occ=None, singlet=None, hermi=0,
     cell = mf.cell
     kpts = mf.kpts
     ni = mf._numint
-    hybrid = ni.libxc.is_hybrid_xc(mf.xc)
+    hybrid = ni.is_hybrid_xc(mf.xc)
     j_in_xc = getattr(ni, 'xc_with_j', False)
 
     if with_nlc and mf.do_nlc():
@@ -220,7 +222,7 @@ def _get_jk(mf, cell, dm, hermi, kpts, kpts_band=None, with_j=True, kshift=0):
 
     ni = mf._numint
     omega, alpha, hyb = ni.rsh_and_hybrid_coeff(mf.xc, spin=cell.spin)
-    hybrid = ni.libxc.is_hybrid_xc(mf.xc)
+    hybrid = ni.is_hybrid_xc(mf.xc)
     if not hybrid:
         if hermi == 2 or not with_j:
             vj = 0
@@ -275,7 +277,7 @@ class KRKS(rks.KohnShamDFT, khf.KRHF):
         from pyscf.pbc import scf, df
         out = self._transfer_attrs_(scf.KRHF(self.cell, self.kpts))
         # Pure functionals only construct J-type integrals. Enable all integrals for KHF.
-        if (not self._numint.libxc.is_hybrid_xc(self.xc) and
+        if (not self._numint.is_hybrid_xc(self.xc) and
             len(self.kpts) > 1 and getattr(self.with_df, '_j_only', False)):
             out.with_df._j_only = False
             out.with_df.reset()

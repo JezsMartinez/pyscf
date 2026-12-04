@@ -875,9 +875,16 @@ def _dot_ao_ao_sparse(ao1, ao2, wv, nbins, screen_index, pair_mask, ao_loc,
 
 def _dot_ao_dm_sparse(ao, dm, nbins, screen_index, pair_mask, ao_loc):
     '''Returns numpy.dot(ao, dm) while sparsity is explicitly considered.
-    Note the return may be different to _dot_ao_dm. After contracting to another
+
+    Notes
+    -----
+    The return may be different to _dot_ao_dm. After contracting to another
     ao matrix, (numpy.dot(ao, dm)*ao).sum(axis=1), their value can be matched up
     to ~1e-13.
+
+    Output blocks skipped by screening may contain uninitialized values.
+    Further calculations must skip these blocks too. Set them to zero before
+    using the result in a dense contraction.
     '''
     ngrids, nao = ao.shape
     if screen_index is None or pair_mask is None or ngrids % ALIGNMENT_UNIT != 0:
@@ -901,8 +908,16 @@ def _dot_ao_dm_sparse(ao, dm, nbins, screen_index, pair_mask, ao_loc):
 
 def _scale_ao_sparse(ao, wv, screen_index, ao_loc, out=None):
     '''Returns einsum('xgi,xg->gi', ao, wv) while sparsity is explicitly considered.
-    Note the return may be different to _scale_ao. After contracting to another
+
+    Notes
+    -----
+    The return may be different to _scale_ao. After contracting to another
     ao matrix, scale_ao.T.dot(ao), their value can be matched up to ~1e-13.
+
+    Output entries skipped by screening are left as they were: uninitialized
+    if out is None, or holding old values if out is reused. Sparse contractions
+    skip these entries too. If the result will be used in a dense contraction,
+    pass a zero-filled out buffer each time.
     '''
     if screen_index is None:
         return _scale_ao(ao, wv, out=out)
@@ -937,6 +952,11 @@ def _scale_ao_sparse(ao, wv, screen_index, ao_loc, out=None):
 def _contract_rho_sparse(bra, ket, screen_index, ao_loc):
     '''Returns numpy.einsum('gi,gi->g', bra, ket) while sparsity is explicitly
     considered. Note the return may have ~1e-13 difference to _contract_rho.
+
+    Notes
+    -----
+    Entries of bra and ket skipped by screening are never read, so they may
+    contain uninitialized values. Every entry of the returned density is set.
     '''
     ngrids, nao = bra.shape
     if screen_index is None or ngrids % ALIGNMENT_UNIT != 0:
@@ -2737,6 +2757,18 @@ class LibXCMixin:
     def rsh_coeff(self, xc_code):
         return self.libxc.rsh_coeff(xc_code)
 
+    def is_hybrid_xc(self, xc_code):
+        if xc_code is None:
+            return False
+        if self.rsh_coeff(xc_code) != (0, 0, 0):
+            return True
+        if self.hybrid_coeff(xc_code) != 0:
+            return True
+        return False
+
+    def is_nlc(self, xc_code):
+        return self.libxc.is_nlc(xc_code)
+
     @lib.with_doc(libxc.eval_xc.__doc__)
     def eval_xc(self, xc_code, rho, spin=0, relativity=0, deriv=1, omega=None,
                 verbose=None):
@@ -2996,35 +3028,7 @@ class NumInt(lib.StreamObject, LibXCMixin):
     def to_gpu(self):
         try:
             from gpu4pyscf.dft import numint # type: ignore
-            return numint.NumInt()
+            return numint.NumInt().set(omega=self.omega)
         except ImportError:
             raise ImportError('Cannot find GPU4PySCF')
 _NumInt = NumInt
-
-
-if __name__ == '__main__':
-    from pyscf import gto
-    from pyscf import dft
-
-    mol = gto.M(atom=[
-        ["O" , (0. , 0.     , 0.)],
-        [1   , (0. , -0.757 , 0.587)],
-        [1   , (0. , 0.757  , 0.587)] ],
-        basis='6311g**')
-    mf = dft.RKS(mol)
-    mf.grids.atom_grid = {"H": (30, 194), "O": (30, 194),}
-    mf.grids.prune = None
-    mf.grids.build()
-    dm = mf.get_init_guess(key='minao')
-
-    numpy.random.seed(1)
-    dm1 = numpy.random.random((dm.shape))
-    dm1 = lib.hermi_triu(dm1)
-    res = mf._numint.nr_vxc(mol, mf.grids, mf.xc, dm1, spin=0)
-    print(res[1] - -37.084047825971282)
-    res = mf._numint.nr_vxc(mol, mf.grids, mf.xc, (dm1,dm1), spin=1)
-    print(res[1] - -92.436362308687094)
-    res = mf._numint.nr_vxc(mol, mf.grids, mf.xc, dm, spin=0)
-    print(res[1] - -8.6313329288394947)
-    res = mf._numint.nr_vxc(mol, mf.grids, mf.xc, (dm,dm), spin=1)
-    print(res[1] - -21.520301399504582)

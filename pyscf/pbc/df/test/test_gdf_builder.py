@@ -13,7 +13,6 @@
 # limitations under the License.
 
 import unittest
-import tempfile
 import numpy as np
 import scipy.linalg
 from pyscf import lib
@@ -108,7 +107,7 @@ class KnownValues(unittest.TestCase):
 
     def test_make_j3c_gamma(self):
         dfbuilder = gdf_builder._CCGDFBuilder(cell, auxcell).build()
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name)
             v2 = load(tmpf.name, kpts[[0, 0]])
             self.assertAlmostEqual(lib.fp(v2), 1.5094843470069796, 7)
@@ -124,7 +123,7 @@ class KnownValues(unittest.TestCase):
 
     def test_make_j3c(self):
         dfbuilder = gdf_builder._CCGDFBuilder(cell, auxcell, kpts).build()
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name, aosym='s2')
             v_s2 = []
             for ki in range(nkpts):
@@ -148,7 +147,7 @@ class KnownValues(unittest.TestCase):
 
     def test_make_j3c_j_only(self):
         dfbuilder = gdf_builder._CCGDFBuilder(cell, auxcell, kpts).build()
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name, aosym='s2', j_only=True)
             v_s2 = []
             for ki in range(nkpts):
@@ -170,7 +169,7 @@ class KnownValues(unittest.TestCase):
                       dimension=2)
         auxcell = df.make_auxcell(cell, auxbasis)
         dfbuilder = gdf_builder._CCGDFBuilder(cell, auxcell).build()
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name)
             v2 = load(tmpf.name, kpts[[0, 0]])
             self.assertAlmostEqual(lib.fp(v2.T.dot(v2)), 0.3289627476345819, 8)
@@ -183,7 +182,7 @@ class KnownValues(unittest.TestCase):
                       dimension=1)
         auxcell = df.make_auxcell(cell, auxbasis)
         dfbuilder = gdf_builder._CCGDFBuilder(cell, auxcell).build()
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name)
             v2 = load(tmpf.name, kpts[[0, 0]])
             self.assertAlmostEqual(lib.fp(v2), 1.7171975296579753, 6)
@@ -197,7 +196,7 @@ class KnownValues(unittest.TestCase):
         auxcell = df.make_auxcell(cell, auxbasis)
         dfbuilder = gdf_builder._CCGDFBuilder(cell, auxcell).build()
         ref = cholesky_eri(cell, auxmol=auxcell)
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name)
             v2 = load(tmpf.name, kpts[[0, 0]])
             self.assertAlmostEqual(abs(v2 - ref).max(), 0, 9)
@@ -278,7 +277,7 @@ class KnownValues(unittest.TestCase):
         j3c = lib.dot(auxG.conj()*wcoulG, aopair.reshape(ngrids,-1))
         j2c = scipy.linalg.cholesky(j2c[0], lower=True)
         ref = scipy.linalg.solve_triangular(j2c, j3c, lower=True)
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name, aosym='s2', j_only=True)
             v1 = load(tmpf.name, kpts[[0, 0]])
             self.assertAlmostEqual(abs(ref - v1).max(), 0, 7)
@@ -304,7 +303,7 @@ class KnownValues(unittest.TestCase):
 
     def test_make_j3c_gamma_lr(self):
         dfbuilder = gdf_builder._CCGDFBuilder(cell_lr, auxcell_lr).build()
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name)
             v2 = load(tmpf.name, kpts[[0, 0]])
             self.assertAlmostEqual(lib.fp(v2), 1.0942903795950072, 7)
@@ -320,7 +319,7 @@ class KnownValues(unittest.TestCase):
 
     def test_make_j3c_lr(self):
         dfbuilder = gdf_builder._CCGDFBuilder(cell_lr, auxcell_lr, kpts).build()
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name, aosym='s2')
             v_s2 = []
             for ki in range(nkpts):
@@ -343,7 +342,7 @@ class KnownValues(unittest.TestCase):
 
     def test_make_j3c_j_only_lr(self):
         dfbuilder = gdf_builder._CCGDFBuilder(cell_lr, auxcell_lr, kpts).build()
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name, aosym='s2', j_only=True)
             v_s2 = []
             for ki in range(nkpts):
@@ -392,7 +391,7 @@ class KnownValues(unittest.TestCase):
         j3c = lib.dot(auxG.conj()*wcoulG, aopair.reshape(ngrids,-1))
         j2c = scipy.linalg.cholesky(j2c[0], lower=True)
         ref = scipy.linalg.solve_triangular(j2c, j3c, lower=True)
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name, aosym='s2', j_only=True)
             v1 = load(tmpf.name, kpts[[0, 0]])
             self.assertAlmostEqual(abs(ref - v1).max(), 0, 7)
@@ -418,7 +417,7 @@ class KnownValues(unittest.TestCase):
 
     def test_make_j3c_gamma_sr(self):
         dfbuilder = gdf_builder._CCGDFBuilder(cell_sr, auxcell_sr).build()
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name)
             v2 = load(tmpf.name, kpts[[0, 0]])
             self.assertAlmostEqual(lib.fp(v2), 0.9647178630555139, 7)
@@ -434,7 +433,7 @@ class KnownValues(unittest.TestCase):
 
     def test_make_j3c_sr(self):
         dfbuilder = gdf_builder._CCGDFBuilder(cell_sr, auxcell_sr, kpts).build()
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name, aosym='s2')
             v_s2 = []
             for ki in range(nkpts):
@@ -458,7 +457,7 @@ class KnownValues(unittest.TestCase):
 
     def test_make_j3c_j_only_sr(self):
         dfbuilder = gdf_builder._CCGDFBuilder(cell_sr, auxcell_sr, kpts).build()
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name, aosym='s2', j_only=True)
             v_s2 = []
             for ki in range(nkpts):
@@ -506,10 +505,42 @@ class KnownValues(unittest.TestCase):
         j3c = lib.dot(auxG.conj()*wcoulG, aopair.reshape(ngrids,-1))
         j2c = scipy.linalg.cholesky(j2c[0], lower=True)
         ref = scipy.linalg.solve_triangular(j2c, j3c, lower=True)
-        with tempfile.NamedTemporaryFile() as tmpf:
+        with lib.NamedTemporaryFile() as tmpf:
             dfbuilder.make_j3c(tmpf.name, aosym='s2', j_only=True)
             v1 = load(tmpf.name, kpts[[0, 0]])
             self.assertAlmostEqual(abs(ref - v1).max(), 0, 7)
+
+
+    def test_cartesian_compensation(self):
+        basis = [[l, [.8, .7, .2], [.3, .1, .6]] for l in range(4)]
+        cell = pgto.M(atom='He 0 0 0; He 1 .2 0', a=np.eye(3)*5,
+                     basis=basis, cart=True, verbose=0)
+        spherical = cell.copy()
+        spherical.cart = False
+        cart, fuse_cart = gdf_builder.fuse_auxcell(cell, .15)
+        sph, fuse_sph = gdf_builder.fuse_auxcell(spherical, .15)
+        coords = np.random.default_rng(18).normal(size=(7, 3))
+        cart_values = cart.eval_gto('GTOval_cart', coords).T
+        sph_values = sph.eval_gto('GTOval_sph', coords).T
+        expected = fuse_sph(sph_values.copy())
+        np.testing.assert_allclose(fuse_cart(cart_values.copy()), expected, atol=1e-12)
+        np.testing.assert_allclose(fuse_cart(cart_values.T.copy(), axis=1),
+                                   expected.T, atol=1e-12)
+        np.testing.assert_allclose(fuse_cart(cart_values[:, 0].copy()),
+                                   expected[:, 0], atol=1e-12)
+        phase = np.exp(1j*coords[:, 0])
+        np.testing.assert_allclose(fuse_cart(cart_values*phase),
+                                   expected*phase, atol=1e-12)
+        np.testing.assert_allclose(fuse_sph(sph_values.T.copy(), axis=1),
+                                   expected.T, atol=1e-12)
+
+    def test_molecular_limit(self):
+        cell = pgto.M(atom='He 0 0 0', basis='sto-3g', a=np.eye(3)*5,
+                     dimension=0, verbose=0)
+        fused, fuse = gdf_builder.fuse_auxcell(cell, .2)
+        overlap = cell.intor('int1e_ovlp')
+        self.assertIs(fused, cell)
+        np.testing.assert_array_equal(fuse(overlap), overlap)
 
 if __name__ == '__main__':
     print("Full Tests for gdf_builder")

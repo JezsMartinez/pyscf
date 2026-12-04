@@ -15,7 +15,7 @@ ignore =
         E701, E713, E721, E731, E741, E275,
         F401, F403, C901, W391, W503, W504
 
-exclude = test, .git, __pycache__, build, dist, __init__.py, .eggs, *.egg
+exclude = test, .git, __pycache__, build, dist, __init__.py, .eggs, *.egg, pyscf/lib/deps
 max-line-length = 120
 
 per-file-ignores =
@@ -27,3 +27,11 @@ per-file-ignores =
     pyscf/pbc/mpicc/kccsd_rhf.py: E501
     pyscf/pbc/mpicc/kintermediates_rhf.py: E501
     pyscf/pbc/tools/pywannier90.py: E501
+    pyscf/adc/radc_ao2mo.py: E501
+    pyscf/adc/uadc_ao2mo.py: E501
+    pyscf/gto/mole.py: E501
+    pyscf/pbc/cc/eom_kccsd_rhf.py: E501
+    pyscf/pbc/cc/kintermediates_uhf.py: E501
+    pyscf/pbc/gto/cell.py: E501
+    pyscf/solvent/ddcosmo.py: E501
+    pyscf/solvent/grad/ddcosmo_grad.py: E501

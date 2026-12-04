@@ -60,8 +60,8 @@ def update_amps(cc, t1, t2, eris):
     Foo = imdk.cc_Foo(kpts, kqrts, t1, t2, eris, rmat)
     Fvv = imdk.cc_Fvv(kpts, kqrts, t1, t2, eris, rmat)
     Fov = imdk.cc_Fov(kpts, kqrts, t1, t2, eris, rmat)
-    Loo = imdk.Loo(kpts, kqrts, t1, t2, eris, rmat)
-    Lvv = imdk.Lvv(kpts, kqrts, t1, t2, eris, rmat)
+    Loo = imdk.Loo(kpts, kqrts, t1, t2, eris, rmat, Foo=Foo)
+    Lvv = imdk.Lvv(kpts, kqrts, t1, t2, eris, rmat, Fvv=Fvv)
 
     Fov = Fov.todense()
 
@@ -402,6 +402,8 @@ class KsymAdaptedRCCSD(RCCSD):
         self.eris_outcore = False
 
     def ao2mo(self, mo_coeff=None):
+        if self._eris_file_writing is not None:
+            raise NotImplementedError('eris_file for KsymAdaptedRCCSD')
         eris = _PhysicistsERIs()
         eris._common_init_(self, mo_coeff)
 
@@ -540,7 +542,7 @@ def _make_eris_incore(cc, eris, fao2mo):
     kptlist = kqrts.kqrts_ibz[:,:3][:,[0,2,1]] #chemists' notation
     khelper.build_symm_map(kptlist=kptlist)
 
-    for (iki, ika, ikj) in khelper.symm_map.keys():
+    for (iki, ika, ikj) in khelper.symm_map:
         ikb = kconserv[iki, ika, ikj]
         eri_kpt = fao2mo((mo_coeff[iki],mo_coeff[ika],mo_coeff[ikj],mo_coeff[ikb]),
                          (kpts[iki],kpts[ika],kpts[ikj],kpts[ikb]), compact=False)
@@ -666,7 +668,7 @@ def _make_eris_outcore(cc, eris, fao2mo):
         kconserv = khelper.kconserv
         kptlist = kqrts.kqrts_ibz[:,:3][:,[0,2,1]] #chemists' notation
         khelper.build_symm_map(kptlist=kptlist)
-        for (ikp, ikq, ikr) in khelper.symm_map.keys():
+        for (ikp, ikq, ikr) in khelper.symm_map:
             iks = kconserv[ikp, ikq, ikr]
             orbv_p = mo_coeff[ikp][:, nocc:]
             orbv_q = mo_coeff[ikq][:, nocc:]
@@ -689,7 +691,7 @@ def _make_eris_outcore(cc, eris, fao2mo):
     return eris
 
 
-class _PhysicistsERIs():
+class _PhysicistsERIs:
     def __init__(self, cell=None):
         self.cell = cell
         self.kpts = None

@@ -21,6 +21,7 @@
 import numpy
 from pyscf.data import radii
 from pyscf.data.elements import charge as elements_proton
+from pyscf.data.elements import _std_symbol_without_ghost
 from pyscf import __config__
 
 BRAGG_RADII = radii.BRAGG
@@ -37,7 +38,7 @@ ATOM_SPECIFIC_TREUTLER_GRIDS = getattr(__config__, 'ATOM_SPECIFIC_TREUTLER_GRIDS
 
 # P.M.W. Gill, B.G. Johnson, J.A. Pople, Chem. Phys. Letters 209 (1993) 506-512
 SG1RADII = numpy.array((
-    0,
+    1.0000, # Ghost
     1.0000,                                                 0.5882,
     3.0769, 2.0513, 1.5385, 1.2308, 1.0256, 0.8791, 0.7692, 0.6838,
     4.0909, 3.1579, 2.5714, 2.1687, 1.8750, 1.6514, 1.4754, 1.3333))
@@ -78,7 +79,7 @@ def delley(n, *args, **kwargs):
     for i in range(1, n+1):
         xi = rfac * numpy.log(1-(i*step)**2)
         r[i-1] = xi
-        dri = rfac * (-2.0*i*(step)**2) / ((1-(i*step)**2)) # d xi / dr
+        dri = rfac * (-2.0*i*(step)**2) / (1-(i*step)**2) # d xi / dr
         dr[i-1] = dri
     return r, dr
 gauss_legendre = delley
@@ -156,13 +157,20 @@ def treutler_ahlrichs(n, chg, *args, **kwargs):
 treutler = treutler_ahlrichs
 
 
+def _atomic_radii_charges(mol):
+    '''Indices into an atomic radii table (e.g. BRAGG_RADII) for each atom:
+    the element's proton number. Not mol.atom_charges(), which is Z - n_core
+    on ECP atoms and 0 on ghost atoms. The partition and its nuclear
+    derivative (grad.rks.grids_response_becke) must use the same lookup.'''
+    return [elements_proton(_std_symbol_without_ghost(x)) for x in mol.elements]
+
 def becke_atomic_radii_adjust(mol, atomic_radii):
     '''Becke atomic radii adjust function'''
 # Becke atomic size adjustment.  J. Chem. Phys. 88, 2547
 # i > j
 # fac(i,j) = \frac{1}{4} ( \frac{ra(j)}{ra(i)} - \frac{ra(i)}{ra(j)}
 # fac(j,i) = -fac(i,j)
-    charges = [elements_proton(x) for x in mol.elements]
+    charges = _atomic_radii_charges(mol)
     rad = atomic_radii[charges] + 1e-200
     rr = rad.reshape(-1,1) * (1./rad)
     a = .25 * (rr.T - rr)
@@ -183,7 +191,7 @@ def treutler_atomic_radii_adjust(mol, atomic_radii):
 # i > j
 # fac(i,j) = \frac{1}{4} ( \frac{ra(j)}{ra(i)} - \frac{ra(i)}{ra(j)}
 # fac(j,i) = -fac(i,j)
-    charges = [elements_proton(x) for x in mol.elements]
+    charges = _atomic_radii_charges(mol)
     rad = numpy.sqrt(atomic_radii[charges]) + 1e-200
     rr = rad.reshape(-1,1) * (1./rad)
     a = .25 * (rr.T - rr)

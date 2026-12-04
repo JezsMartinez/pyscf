@@ -90,11 +90,13 @@ TYPE_MAP = [
     [21,24,25,30,33,31,26,34,35,28,22,27,32,29,23],  # G
     [56,55,54,53,52,51,50,49,48,47,46,45,44,43,42,41,40,39,38,37,36],  # H
 ]
+
+
 def write_mo(fout, mol, mo_coeff, mo_energy=None, mo_occ=None):
     if mol.cart:
         raise NotImplementedError('Cartesian basis not available')
 
-    #FIXME: Duplicated primitives may lead to problems.  x2c._uncontract_mol
+    # FIXME: Duplicated primitives may lead to problems.  x2c._uncontract_mol
     # is the workaround at the moment to remove duplicated primitives.
     from pyscf.x2c import x2c
     mol, ctr = x2c._uncontract_mol(mol, True, 0.)
@@ -118,8 +120,7 @@ def write_mo(fout, mol, mo_coeff, mo_energy=None, mo_occ=None):
         mosub = numpy.einsum('yki,cy,pk->pci', mosub, c2s, c)
         mo_cart.append(mosub.transpose(1,0,2).reshape(-1,nmo))
 
-        for t in TYPE_MAP[l]:
-            types.append([t]*np)
+        types.extend([t] * np for t in TYPE_MAP[l])
         ncart = mol.bas_len_cart(ib)
         exps.extend([es]*ncart)
         centers.extend([ia+1]*(np*ncart))
@@ -139,11 +140,11 @@ def write_mo(fout, mol, mo_coeff, mo_energy=None, mo_occ=None):
                    % (mol.atom_pure_symbol(ia), ia+1, ia+1, x, y, z,
                       mol.atom_charge(ia)))
     for i0, i1 in lib.prange(0, nprim, 20):
-        fout.write('CENTRE ASSIGNMENTS  %s\n' % ''.join('%3d'%x for x in centers[i0:i1]))
+        fout.write('CENTRE ASSIGNMENTS  %s\n' % ''.join('%3d' % x for x in centers[i0:i1]))
     for i0, i1 in lib.prange(0, nprim, 20):
-        fout.write('TYPE ASSIGNMENTS    %s\n' % ''.join('%3d'%x for x in types[i0:i1]))
+        fout.write('TYPE ASSIGNMENTS    %s\n' % ''.join('%3d' % x for x in types[i0:i1]))
     for i0, i1 in lib.prange(0, nprim, 5):
-        fout.write('EXPONENTS  %s\n' % ' '.join('%13.7E'%x for x in exps[i0:i1]))
+        fout.write('EXPONENTS  %s\n' % ' '.join('%13.7E' % x for x in exps[i0:i1]))
 
     for k in range(nmo):
         mo = mo_cart[:,k]
@@ -156,14 +157,15 @@ def write_mo(fout, mol, mo_coeff, mo_energy=None, mo_occ=None):
             fout.write('MO  %-4d                  OCC NO = %12.8f ORB. ENERGY = %12.8f\n' %
                        (k+1, mo_occ[k], mo_energy[k]))
         for i0, i1 in lib.prange(0, nprim, 5):
-            fout.write(' %s\n' % ' '.join('%15.8E'%x for x in mo[i0:i1]))
+            fout.write(' %s\n' % ' '.join('%15.8E' % x for x in mo[i0:i1]))
     fout.write('END DATA\n')
     if mo_energy is None or mo_occ is None:
         fout.write('ALDET    ENERGY =        0.0000000000   VIRIAL(-V/T)  =   0.00000000\n')
     elif mo_energy is None and mo_occ is None:
         pass
-    else :
+    else:
         fout.write('RHF      ENERGY =        0.0000000000   VIRIAL(-V/T)  =   0.00000000\n')
+
 
 def write_ci(fout, fcivec, norb, nelec, ncore=0):
     from pyscf import fci
@@ -179,6 +181,7 @@ def write_ci(fout, fcivec, norb, nelec, ncore=0):
     nb = fci.cistring.num_strings(norb, nelecb)
     stringsa = fci.cistring.gen_strings4orblist(range(norb), neleca)
     stringsb = fci.cistring.gen_strings4orblist(range(norb), nelecb)
+
     def str2orbidx(string, ncore):
         bstring = bin(string)
         return [i+1+ncore for i,s in enumerate(bstring[::-1]) if s == '1']
@@ -188,60 +191,5 @@ def write_ci(fout, fcivec, norb, nelec, ncore=0):
         addra, addrb = divmod(iaddr, nb)
         idxa = ['%3d' % x for x in str2orbidx(stringsa[addra], ncore)]
         idxb = ['%3d' % (-x) for x in str2orbidx(stringsb[addrb], ncore)]
-        #TODO:add a cuttoff and a counter for ndets
+        # TODO:add a cuttoff and a counter for ndets
         fout.write('%18.10E %s %s\n' % (fcivec[addra,addrb], ' '.join(idxa), ' '.join(idxb)))
-
-if __name__ == '__main__':
-    from pyscf import scf, mcscf, symm
-    from pyscf.tools import molden
-    mol = gto.M(atom='N 0 0 0; N 0 0 2.88972599',
-                unit='B', basis='ccpvtz', verbose=4,
-                symmetry=1, symmetry_subgroup='d2h')
-    mf = scf.RHF(mol).run()
-    coeff = mf.mo_coeff[:,mf.mo_occ>0]
-    energy = mf.mo_energy[mf.mo_occ>0]
-    occ = mf.mo_occ[mf.mo_occ>0]
-    with open('n2_hf.wfn', 'w') as f2:
-        write_mo(f2, mol, coeff, energy, occ)
-#
-    mc = mcscf.CASSCF(mf, 10, 10)
-    mc.kernel()
-    nmo = mc.ncore + mc.ncas
-    nelecas = mc.nelecas[0] + mc.nelecas[1]
-    casdm1, casdm2 = mc.fcisolver.make_rdm12(mc.ci, mc.ncas, mc.nelecas)
-    rdm1, rdm2 = mcscf.addons._make_rdm12_on_mo(casdm1, casdm2, mc.ncore, mc.ncas, nmo)
-    den_file = 'n2_cas.den'
-    fspt = open(den_file,'w')
-    fspt.write('CCIQA    ENERGY =      0.000000000000 THE VIRIAL(-V/T)=   2.00000000\n')
-    fspt.write('La matriz D es:\n')
-    for i in range(nmo):
-        for j in range(nmo):
-            fspt.write('%i %i %.16f\n' % ((i+1), (j+1), rdm1[i,j]))
-    fspt.write('La matriz d es:\n')
-    for i in range(nmo):
-        for j in range(nmo):
-            for k in range(nmo):
-                for l in range(nmo):
-                    if (abs(rdm2[i,j,k,l]) > 1e-12):
-                        fspt.write('%i %i %i %i %.16f\n' % ((i+1), (j+1), (k+1), (l+1), rdm2[i,j,k,l]))
-    fspt.close()
-    orbsym = symm.label_orb_symm(mol, mol.irrep_id, mol.symm_orb, mc.mo_coeff[:,:nmo])
-    natocc, natorb = symm.eigh(-rdm1, orbsym)
-    for i, k in enumerate(numpy.argmax(abs(natorb), axis=0)):
-        if natorb[k,i] < 0:
-            natorb[:,i] *= -1
-    natorb = numpy.dot(mc.mo_coeff[:,:nmo], natorb)
-    natocc = -natocc
-    with open('n2_cas.det', 'w') as f3:
-        write_ci(f3, mc.ci, mc.ncas, mc.nelecas, mc.ncore)
-    with open('n2_ref_nat.mol', 'w') as f2:
-        molden.header(mol, f2)
-        molden.orbital_coeff(mol, f2, natorb, occ=natocc)
-    with open('n2_ref.mol', 'w') as f2:
-        molden.header(mol, f2)
-        molden.orbital_coeff(mol, f2, mc.mo_coeff[:,:nmo], occ=mf.mo_occ[:nmo])
-    with open('n2_cas.wfn', 'w') as f2:
-        write_mo(f2, mol, natorb, mo_occ=natocc)
-        write_mo(f2, mol, mc.mo_coeff[:,:nmo])
-    with open('rdm_wfn.wfn', 'w') as f2:
-        write_mo(f2, mol, mc.mo_coeff[:,:nmo], mo_occ=mf.mo_occ[:nmo])

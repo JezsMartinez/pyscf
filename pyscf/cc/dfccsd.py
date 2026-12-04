@@ -48,6 +48,10 @@ class RCCSD(ccsd.CCSD):
         assert (not self.direct)
         return ccsd.CCSD._add_vvvv(self, t1, t2, eris, out, with_ovvv, t2sym)
 
+    def nuc_grad_method(self):
+        from pyscf.df.grad import ccsd as dfccsd_grad
+        return dfccsd_grad.Gradients(self)
+
 DFCCSD = DFRCCSD = RCCSD
 
 from pyscf import scf
@@ -136,7 +140,7 @@ def _make_df_eris(cc, mo_coeff=None):
     with_df = cc.with_df
     naux = eris.naux = with_df.get_naoaux()
 
-    eris.feri = lib.H5TmpFile()
+    eris.feri = ccsd._eris_h5file(cc)
     eris.oooo = eris.feri.create_dataset('oooo', (nocc,nocc,nocc,nocc), 'f8')
     eris.ovoo = eris.feri.create_dataset('ovoo', (nocc,nvir,nocc,nocc), 'f8', chunks=(nocc,1,nocc,nocc))
     eris.ovov = eris.feri.create_dataset('ovov', (nocc,nvir,nocc,nvir), 'f8', chunks=(nocc,1,nocc,nvir))
@@ -195,54 +199,3 @@ def _make_df_eris(cc, mo_coeff=None):
 
 def _cp(a):
     return numpy.asarray(a, order='C')
-
-if __name__ == '__main__':
-    from pyscf import gto
-    from pyscf import scf
-
-    mol = gto.Mole()
-    mol.atom = [
-        [8 , (0. , 0.     , 0.)],
-        [1 , (0. , -0.757 , 0.587)],
-        [1 , (0. , 0.757  , 0.587)]]
-
-    mol.basis = 'cc-pvdz'
-    mol.build()
-    mf = scf.RHF(mol).density_fit('weigend').run()
-    mycc = RCCSD(mf).run()
-    print(mycc.e_corr - -0.21337100025961622)
-
-    print("IP energies... (right eigenvector)")
-    part = None
-    e,v = mycc.ipccsd(nroots=3, partition=part)
-    print(e)
-    print(e[0] - 0.43364287418576897)
-    print(e[1] - 0.5188001071775572 )
-    print(e[2] - 0.67851590275796392)
-
-    print("IP energies... (left eigenvector)")
-    e,lv = mycc.ipccsd(nroots=3,left=True,partition=part)
-    print(e)
-    print(e[0] - 0.43364286531878882)
-    print(e[1] - 0.51879999865136994)
-    print(e[2] - 0.67851587320495355)
-
-    print("EA energies... (right eigenvector)")
-    e,v = mycc.eaccsd(nroots=3, partition=part)
-    print(e)
-    print(e[0] - 0.16730125785810035)
-    print(e[1] - 0.23999823045518162)
-    print(e[2] - 0.50960183439619933)
-
-    print("EA energies... (left eigenvector)")
-    e,lv = mycc.eaccsd(nroots=3, left=True, partition=part)
-    print(e)
-    print(e[0] - 0.16730137808538076)
-    print(e[1] - 0.23999845448276602)
-    print(e[2] - 0.50960182130968001)
-
-    e, v = mycc.eeccsd(nroots=4)
-    print(e[0] - 0.27575637238275519)
-    print(e[1] - 0.27575637238275519)
-    print(e[2] - 0.27575637238275519)
-    print(e[3] - 0.30068967373840394)

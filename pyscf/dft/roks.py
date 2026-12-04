@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-# Copyright 2014-2019 The PySCF Developers. All Rights Reserved.
+# Copyright 2014-2026 The PySCF Developers. All Rights Reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -29,7 +29,7 @@ from pyscf.dft import uks
 
 
 @lib.with_doc(uks.get_veff.__doc__)
-def get_veff(ks, mol=None, dm=None, dm_last=0, vhf_last=0, hermi=1):
+def get_veff(ks, mol=None, dm=None, dm_last=None, vhf_last=None, hermi=1):
     if dm is None:
         dm = ks.make_rdm1()
     elif getattr(dm, 'mo_coeff', None) is not None:
@@ -72,25 +72,3 @@ class ROKS(rks.KohnShamDFT, rohf.ROHF):
         return self._transfer_attrs_(self.mol.ROHF())
 
     to_gpu = lib.to_gpu
-
-
-if __name__ == '__main__':
-    from pyscf import gto
-    from pyscf.dft import xcfun
-    mol = gto.Mole()
-    mol.verbose = 7
-    mol.output = '/dev/null'#'out_rks'
-
-    mol.atom.extend([['He', (0.,0.,0.)], ])
-    mol.basis = { 'He': 'cc-pvdz'}
-    #mol.grids = { 'He': (10, 14),}
-    mol.build()
-
-    m = ROKS(mol).run()
-    m.xc = 'b88,lyp'
-    print(m.scf())  # -2.8978518405
-
-    m = ROKS(mol)
-    m._numint.libxc = xcfun
-    m.xc = 'b88,lyp'
-    print(m.scf())  # -2.8978518405

@@ -1,5 +1,5 @@
 #!/usr/bin/env python
-# Copyright 2014-2019 The PySCF Developers. All Rights Reserved.
+# Copyright 2014-2026 The PySCF Developers. All Rights Reserved.
 #
 # Licensed under the Apache License, Version 2.0 (the "License");
 # you may not use this file except in compliance with the License.
@@ -38,7 +38,7 @@ from pyscf import __config__
 
 get_rho = rks.get_rho
 
-def get_veff(ks, cell=None, dm=None, dm_last=0, vhf_last=0, hermi=1,
+def get_veff(ks, cell=None, dm=None, dm_last=None, vhf_last=None, hermi=1,
              kpt=None, kpts_band=None):
     '''Coulomb + XC functional for UKS.  See pyscf/pbc/dft/uks.py
     :func:`get_veff` fore more details.
@@ -67,10 +67,10 @@ def get_veff(ks, cell=None, dm=None, dm_last=0, vhf_last=0, hermi=1,
                             kpt, kpts_band, max_memory=max_memory)
     logger.info(ks, 'nelec by numeric integration = %s', n)
     if ks.do_nlc():
-        if ni.libxc.is_nlc(ks.xc):
+        if ni.is_nlc(ks.xc):
             xc = ks.xc
         else:
-            assert ni.libxc.is_nlc(ks.nlc)
+            assert ni.is_nlc(ks.nlc)
             xc = ks.nlc
         n, enlc, vnlc = ni.nr_nlc_vxc(cell, ks.nlcgrids, xc, dm[0]+dm[1],
                                       0, hermi, kpt, max_memory=max_memory)
@@ -89,7 +89,7 @@ def get_veff(ks, cell=None, dm=None, dm_last=0, vhf_last=0, hermi=1,
         ecoul = None
         if ground_state:
             ecoul = numpy.einsum('nij,ji->', dm, vj).real * .5
-    if ni.libxc.is_hybrid_xc(ks.xc):
+    if ni.is_hybrid_xc(ks.xc):
         vxc -= vk
         if ground_state:
             exc -= numpy.einsum('nij,nji->', dm, vk).real * .5
@@ -104,7 +104,7 @@ def gen_response(mf, mo_coeff=None, mo_occ=None,
     cell = mf.cell
     kpt = mf.kpt
     ni = mf._numint
-    hybrid = ni.libxc.is_hybrid_xc(mf.xc)
+    hybrid = ni.is_hybrid_xc(mf.xc)
     j_in_xc = getattr(ni, 'xc_with_j', False)
 
     if with_nlc and mf.do_nlc():
@@ -154,6 +154,13 @@ class UKS(rks.KohnShamDFT, pbcuhf.UHF):
     def dump_flags(self, verbose=None):
         pbcuhf.UHF.dump_flags(self, verbose)
         rks.KohnShamDFT.dump_flags(self, verbose)
+        return self
+
+    def initialize_grids(self, cell, dm, kpts, ground_state=True):
+        '''Initialize self.grids the first time call get_veff'''
+        if isinstance(self.grids, gen_grid.BeckeGrids) and self.grids.coords is None:
+            rks.KohnShamDFT.initialize_grids(self, cell, dm[0]+dm[1], kpts,
+                                             ground_state)
         return self
 
     def to_hf(self):

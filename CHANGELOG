@@ -1,3 +1,219 @@
+PySCF 2.15.0 (2026-11-05)
+-------------------------
+* Added
+  - Prebuilt Windows x86-64 wheels on PyPI (#3424)
+  - Internally contracted CASPT2, including density fitting and IPEA shift (#3401)
+  - Analytic nuclear gradients for spin-restricted DF-CCSD and DF-CCSD(T), including auxiliary basis response (#3426)
+  - Analytic nuclear gradients for GHF with spin-free Hamiltonians and GKS with collinear XC functionals (#3420)
+  - TREXIO interface transferred from PySCF-forge to pyscf.tools (#3454)
+  - Secondary grids for SCF response functions, configurable through set_second_grids (#3439)
+  - ASE density of states interface (#3376)
+  - pob-DZVP-rev2 and pob-TZVP-rev2 all-electron solid-state basis sets (#3337)
+  - Support specifying the solvent name in PCM, ddCOSMO and ddPCM (#3416, #3541)
+  - Restricted open-shell MP2 (ROMP2), including density fitting (#3471)
+  - Particle-particle RPA (ppRPA) module transferred from PySCF-forge to PySCF core (#3478)
+  - Frozen natural orbitals for molecular and periodic post-HF calculations through the ADC module (#3462)
+  - Spin-orbit coupling with GTH pseudopotentials (#3436)
+  - COACH functional (#3475)
+  - Hirshfeld and CM5 atomic charges (#3534)
+  - Mayer bond orders and Wiberg bond indices (#3533)
+  - EOM-EE-CCSD singlet transition dipoles, oscillator strengths and excited-state analysis (#3480)
+  - Transition multipoles, oscillator strengths, natural transition orbitals and excited-state analysis for GHF/GKS TDDFT (#3490)
+  - Relaxed density matrices and dipole moments from CCSD and CCSD(T) gradient objects (#3477)
+  - Triplet A and B matrices in RHF/RKS get_ab (#3482)
+  - Quasi-RRHO entropy and enthalpy options, including a molecule-specific average moment of inertia (#3491, #3544)
+  - Composite B97-3c, r2SCAN-3c and wB97X-3c methods through the dft3c interface (#3403)
+  - Outlying charge correction for C-PCM and COSMO in COSMO-RS exports (#3421)
+* Improvements
+  - Faster Gamma-point PBC RCCSD using the optimized real CCSD kernel (#3452)
+  - Improved efficiency of SA-CASSCF nuclear gradients, including density fitting (#3444)
+  - Use the optimized AFT algorithm when kpts_band is a subset of kpts (#3392)
+  - Updated pbc.tools.precompute_exx for exchange singularity corrections and band calculations (#3412)
+  - Updated SAP potentials from fractionally occupied exchange-only LDA calculations (#3367)
+  - Faster RCCSD(T) lambda and response-density intermediates using C kernels (#3470)
+  - Batched KMP2 kernel (#3498)
+  - Improved finite-difference Hessians, convergence checks and excited-state tracking (#3428)
+  - Pass Hessian logging settings to the CPHF solver (#3531)
+  - Report installed PySCF extension paths in system information (#3526)
+  - Removed obsolete nao and icmpspt installation extras (#3501)
+* Fixes
+  - Missing orbital-rotation response terms in ROHF and KROHF second-order SCF solvers (#3448)
+  - State-specific CASCI/CASSCF MC-PDFT, including excited-state density matrices with DMRG solvers (#3440)
+  - KMP2 frozen-orbital masks now exclude orbitals marked with INVALID_ORBITAL_ENERGY (#3451)
+  - Recover the full Monkhorst-Pack mesh for meta-Lowdin population analysis in KRHF, KUHF and KGHF (#3450)
+  - Corrected Ba polarization shells in def2 and ma-def2 basis sets, missing Mn f shells and I f/g exponents in def2-QZVPD and def2-QZVPPD (#3382)
+  - UHF non-convergence messages report the actual number of completed cycles
+  - Unsupported DF-UCCSD analytic gradients now raise NotImplementedError instead of returning gradients inconsistent with the density-fitted energy (#3426)
+  - Premature Krylov termination in CPHF and UCPHF for near-dependent right-hand sides (#3334)
+  - Krylov projected systems with nonorthogonal trial vectors and per-right-hand-side fallback for difficult multi-root solves (#3549, #3384)
+  - Basis projection and MINAO initial guesses with nearly linearly dependent basis sets (#3333)
+  - X2C analytic gradients and Hessians with finite nucleus models (#3397)
+  - X2C diagonalization fallback for nearly linearly dependent basis sets (#3405)
+  - EOM-GCCSD star corrections for degenerate roots (#3404)
+  - Mixed-spin block of the UCCSD(T) response density (#3387)
+  - KRPA/KURPA occupation handling, exact exchange and momentum conservation for shifted k-point meshes (#3385, #3408)
+  - Use the solvent optical dielectric constant in non-equilibrium TDDFT (#3386)
+  - L-PDFT CI vectors with state-average mix solvers and gradient initialization (#3432, #3345)
+  - CASCI/CASSCF gradients when the reference calculation has not yet been run (#3394)
+  - Normalize the initial CIAH trial vector to prevent premature termination (#3406)
+  - KUHF occupations when there are no beta electrons (#3348)
+  - Nuclear energy evaluation with the PBC RSJK builder (#3388)
+  - Integer overflow in AFT orbital-pair counts (#3356)
+  - Shape handling for spinor four-center integrals (#3370)
+  - Stack overflow in relativistic direct J/K screening (#3369)
+  - Incorrect broadcasting in ft_ao and ft_aopair for a single reciprocal-space vector (#3340)
+  - POSCAR reader (#3364)
+  - Reduce Coov symmetry to C2v (#3422)
+  - Allow get_fock without arguments when dynamic level shifting is enabled (#3063)
+  - PYSCF_DISABLE_EVAL environment variable to disable eval-based behavior (#3363)
+  - Non-canonical MP2 singles contributions to energies and one-particle density matrices (#3471)
+  - CCSD(T) gradients now solve the (T) lambda equations when multipliers are not supplied (#3469)
+  - Consistent range separation of auxiliary-basis metrics in DF gradients and Hessians (#3435, #3446)
+  - Empty shell blocks in MP2, CCSD and multiconfigurational gradients with small memory limits (#3545)
+  - Saturated DFT grid-response derivatives and small denominators (#3525)
+  - Unsupported grid response in RKS/UKS Hessians now raises NotImplementedError (#3502)
+  - Symmetrize the Hessian before diagonalization in harmonic analysis (#3507)
+  - PCM intermediates now respect max_memory (#3509)
+  - Density and energy corrections in CASSCF with solvent (#3503)
+  - Selected CI with an empty spin channel; exposed as_SCIvector (#3481)
+  - SCF conversions with fractional occupations and closed-shell ROHF (#3474)
+  - GHF get_jk for molecular and periodic calculations (#3524)
+  - Unsupported smearing in second-order SCF and KROHF/KROKS now raises an error; corrected UHF LUMO reporting (#3526)
+  - Preserve the MINAO initial-guess electron count for ECP atoms (#3543)
+  - ECP sanity checks for non-symbol atom keys and ECP replication in periodic supercells (#3542)
+  - KMP2 orbital padding (#3527)
+  - FFTDF and AFTDF meshes after reset (#3473)
+  - UGWAC Fermi energy with smearing (#3551)
+  - MP2 auxiliary-basis selection for 6-311G** (#3539)
+  - Linear dependence in CABS projection (#3460)
+  - TREXIO AO integral ordering, ECP handling and imported basis normalization (#3463, #3467)
+  - Cube-file box vectors, odd-electron molecule reads and overlapping output columns for large structures (#3488, #3499, #3506)
+  - Molden spherical d/f function declarations (#3497)
+  - MC-PDFT energy logger formatting (#3492)
+  - Linear-algebra exception handling in DIIS (#3516)
+  - Sigma-state reflection symmetry in the Dooh/Coov cylindrical-symmetry FCI solver (#3519)
+  - Clear stale ECP, pseudopotential, atom, basis and symmetry data when rebuilding Mole/Cell (#3532)
+  - Fix AGF2 complex matrix-vector products (#3532)
+  - Molecular GW diagonal self-energies now evaluate each frequency separately (#3532)
+  - Unrestricted exact-GW static corrections apply to every orbital (#3532)
+  - Periodic GW linearized density matrices now include the missing G0 contribution. (#3532)
+  - Periodic DF Coulomb matrices retain imaginary contributions from complex non-Hermitian Gamma-point transition densities (#3532)
+  - Reusable ddPCM solver helper calls and experimental SMD gradient imports (#3532)
+  - Prevent out-of-bounds factorial-table reads in high-angular-momentum ECP derivatives (#3532)
+  - Periodic meta-GGA kinetic-energy density with negative occupations (#3532)
+* API Updates
+  - Python 3.9 or newer is required (#3500)
+  - Updated libcint to 6.2.0 and LibXC to 7.1.2 (#3523, #3336)
+  - MP2 update_amps now takes (mp, t1, t2, eris) instead of (mp, t2, eris) and returns (t1, t2) (#3471)
+  - Non-canonical MP2 includes T1 singles by default (#3471)
+  - mp.MP2 with an ROHF reference now returns ROMP2 or DFROMP2 instead of UMP2 (#3471)
+  - Smearing SCF convergence uses the free-energy change and orbital gradient in the main SCF loop, instead of the total-energy change (#3410)
+  - Restored standard auxiliary-basis normalization for periodic range-separated density fitting (#3510)
+  - Density-matrix keyword for SCF response functions (#3415)
+  - Add NumInt.is_hybrid_xc and NumInt.is_nlc to replace the direct calls to functions in the libxc module (#3396)
+
+
+PySCF 2.14.0 (2026-07-17)
+-------------------------
+* Added
+  - Gamma-point G0W0 for GWAC
+  - Bethe-Salpeter equation (BSE) for molecular GW module. Support both spin-restricted and spin-unrestricted.
+  - KRPA/KURPA: new routine for spin-restricted/unrestricted k-point RPA
+  - PBC RPA for smeared systems
+  - RCCSDT(Q) correction implementation
+  - MC26 and COF26 on-top functionals
+  - normalize CF22D functional and enable its built-in D3 dispersion
+  - spin-orbit coupling (SOC) Hamiltonian for GCCSD
+  - Implement CABS Singles correction (#3265)
+  - symmetry breaking via homo-lumo-mixing (#3271)
+  - Nuclear Gradients of GTH PP for molecules
+  - qavg-vSZPs basis and ecp-q-vSZP
+  - Analytic gradients for CASCI with UHF/RKS/UKS orbitals
+  - self-consistent dipole corrections for slab/2D systems (#3260) 
+* Improvements
+  - Windows support: DLL wrapper, compatibility
+  - GW improvements, including
+    - PBC G0W0 (#3222). Improve CPU and memory efficiency for KRGWAC and KUGWAC.
+    - GW improvements: self-consistent PBC GW routines (#3244)
+    - molecular GW routines (#3236)
+  - Support complex orbitals in GCCSD
+  - gto/ecp: fix premature convergence in radial quadrature at large exponents (#3250)
+  - Refactoring high-order CC implementations
+  - KRPA and KURPA: improve the numerical stablity of ACFD EXX
+  - SCF logging and add HOMO-LUMO gap reporting (#3281)
+  - Make wb97x-d4 configurable. DFTD4 recommended variants can be enabled by the parameter dispersion.DFTD4_RECOMMENDATIONS.
+  - Molecular Pipek-Mezey localization code refactored.
+  - Pipek-Mezey Wannier functions for PBC k-point orbitals constructed using CIAH algorithm. Wannier interpolation for PBC k-point calculations.
+  - allow customizing functionals by param name.
+* Fixes
+  - Load basis sets from the Basis Set Exchange (BSE) when elements are missing from local `.dat` files
+  - init_guess_by_mod_huckel function can now be called without arguments
+  - fixed memory over allocation in PCM gradients (fixes #3246)
+  - Fixed KeyError for MM ECPs in project_to_atomic_orbitals (#3243)
+  - Molden parser now handles files without the `Sym` field
+  - pbc/df: chunk kpt-pairs in CCGDFBuilder.outcore_auxe2 to avoid OOM (#3257)
+  - Atomic approximation for GHF X2C
+  - meta-GGA second derivative ordering for custom XC
+  - bad atomic radii assigned to ghost atom, which causes a bad Becke partition and a negative BSSE (#3302)
+  - density fitting UKS hessian
+
+
+PySCF 2.13.1 (2026-06-01)
+-------------------------
+* Fixes
+  - Missing CP2K basis set data in wheel distributions
+  - Small-rotor error.
+  - Corrected SG1 grid radii handling for ghost atoms.
+  - Fixed ECP loading to correctly fall back to Basis Set Exchange when local data is unavailable.
+
+
+PySCF 2.13.0 (2026-04-20)
+-------------------------
+* Added
+  - ASE band structure interface
+  - SOC-ECP for PBC DFT methods
+  - `get_rho_with_derivatives()` function
+  - PCM ISWIG surface discretization method
+  - `grid_response` support for the Stratmann grid partition scheme
+  - Cartesian basis support in the PCM solvent module
+  - `gw_ac` and `ugw_ac` methods
+  - meta-GGA support in multigrid methods (currently computed in a slower mode)
+  - SGX gradients
+* Improvements
+  - Warnings for basis-element mismatch
+  - Updated GTH basis set and pseudopotential databases
+  - Enforced real orbitals for time-reversal symmetric KSCF
+  - Added sanity checks to prevent bugs in the Newton solver for PBC mean-field methods
+  - Updated ccECP from pseudopotentiallibrary.org
+  - Improved PBC 2c2e integral accuracy for better numerical stability in PBC-GDF methods
+  - SGX implementation for improved numerical accuracy and performance
+  - Canonical orthogonalization by default in the SCF eigenvalue solver
+  - Support specifying "autoaux" as a key for auxiliary basis set 
+* Fixes
+  - RSJK initialization
+  - Skipped printing of velocity and magnetic dipole moments when ECP is detected
+  - `mo_coeff` reshape size in PBC SCF HF DF-JK
+  - XYZ file parser
+  - A bug where PCM assigned incorrect radii to ECP atoms
+  - Inconsistent symmetry axis assignment for D₂h molecules (#2773)
+  - Load default cell and k-points in `KGHF.get_hcore`
+  - POSCAR parser bug
+  - Handle ghost atoms in the QM/MM interface
+  - Errors in AO values caused by an incorrect diffuseness estimator
+  - Edge case involving empty arrays in DF-JK construction for PBC DF
+  - Incorrect DF-MP2 energy when using `jkfit` in HF and `rifit` in MP2
+  - Edge case for the `frozen` attribute (`frozen=0`)
+  - PBC nuclear gradients in `fft_jk.get_k_e1` with `exxdiv=ewald`
+* API Updates
+  - Set `multigrid2` as the default multigrid integrator
+  - Smearing functions are moved to a separate module
+  - Set default `auxbasis_response` level to 2 (full response) in density-fitting Hessian methods
+  - Dump `nelecas` in mcscf chkfile
+  - Allow to skip `.run()` for intermediate instances in method chains
+  - In method pipelines, `.run()` of intermediate steps is now executed automatically
+  - Linear dependency for orbital bases are removed by default in SCF
+
+
 PySCF 2.12.1 (2026-01-27)
 -------------------------
 * Fixes
@@ -60,7 +276,7 @@ PySCF 2.11.0 (2025-10-15)
   - Analytical nuclear gradients for DFT+U methods
   - Gaussian charge models for MM particles in QM/MM interface
   - MC25 functional parameters
-  - Stress tensor for semi-local functioanlsGGA, 
+  - Stress tensor for semi-local functioanlsGGA,
   - Fixed-Size APC active space selection
 * Improved
   - libxc interface for customizing functional parameters
@@ -115,7 +331,7 @@ PySCF 2.10.0 (2025-07-15)
   - The MultigridFFTDF class has been removed. The multigrid functionality has
     been migrated to the MultigridNumInt class.
   - The outputs of get_nuc and get_pp methods of the FFTDF, AFTDF, and GDF
-    classes have been changed. They now return high-dimensiontal arrays that are
+    classes have been changed. They now return high-dimensional arrays that are
     adapted to k-points by default.
 
 
@@ -256,7 +472,7 @@ PySCF 2.6.0 (2024-06-01)
 PySCF 2.5.0 (2024-02-03)
 ------------------------
 * Added
-  - SA-CASSCF Nonadiabatic Coupling Vectors 
+  - SA-CASSCF Nonadiabatic Coupling Vectors
   - The to_gpu function to convert pyscf objects to gpu4pyscf objects.
   - 4th, and 5th order XC derivatives.
 * Improved

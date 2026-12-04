@@ -172,6 +172,7 @@ ALIAS = {
     'def2qzvppd' : 'def2-qzvppd.dat',
     'def2qzvpp'  : 'def2-qzvpp.dat' ,
     'def2qzvp'   : 'def2-qzvp.dat'  ,
+    'qavgvszps' : 'qavg-vszps.dat' ,
     'def2svpjfit'    : 'def2-universal-jfit.dat',
     'def2svpjkfit'   : 'def2-universal-jkfit.dat',
     'def2tzvpjfit'   : 'def2-universal-jfit.dat',
@@ -252,6 +253,7 @@ ALIAS = {
     'crenbl'     : 'crenbl.dat'     ,
     'crenbs'     : 'crenbs.dat'     ,
     'lanl2dz'    : 'lanl2dz.dat'    ,
+    'ecpqvszp'  : 'ecp-q-vszp.dat' ,
     'lanl2tz'    : 'lanl2tz.dat'    ,
     'lanl08'     : 'lanl08.dat'     ,
     'sbkjc'      : 'sbkjc.dat'      ,
@@ -300,7 +302,6 @@ ALIAS = {
     'bfdv5z'     : 'bfd_v5z.dat',
     'bfd'        : 'bfd_pp.dat',
     'bfdpp'      : 'bfd_pp.dat',
-#
     'ccpcvdzf12optri': os.path.join('f12-basis', 'cc-pCVDZ-F12-OptRI.dat'),
     'ccpcvtzf12optri': os.path.join('f12-basis', 'cc-pCVTZ-F12-OptRI.dat'),
     'ccpcvqzf12optri': os.path.join('f12-basis', 'cc-pCVQZ-F12-OptRI.dat'),
@@ -322,6 +323,8 @@ ALIAS = {
 # All-electron basis designed for periodic calculations, available in Crystal
     'pobtzvp'       :  'pob-tzvp.dat',
     'pobtzvpp'      :  'pob-tzvpp.dat',
+    'pobdzvprev2'   :  'pob-dzvp-rev2.dat',
+    'pobtzvprev2'   :  'pob-tzvp-rev2.dat',
     'crystalccpvdz' :  'crystal-cc-pvdz.dat',
 # ccECP
     'ccecp'         : join('ccecp-basis', 'ccECP', 'ccECP.dat'   ),
@@ -465,9 +468,10 @@ PP_ALIAS = {
 }
 
 def _is_pople_basis(basis):
-    return (basis.startswith('631') or
-            basis.startswith('321') or
-            basis.startswith('431'))
+    return re.fullmatch(
+        r'(?:6311?|321|431)\+{0,2}g(?:\*{1,2}|s{1,2})?(?:\([a-z0-9,]+\))?',
+        basis,
+    ) is not None
 
 _BASIS_DIR = os.path.dirname(__file__)
 _GTH_BASIS_DIR = os.path.abspath(f'{pyscf.__file__}/../pbc/gto/basis')
@@ -595,7 +599,7 @@ def _truncate(basis, contr_scheme, symb, split_name):
                         n_saved += n_save
             assert n_saved == n_keep, ("@{} implies {} l={} function(s), but" +
                                        "only {} in {}:{}").format(split_name[1],
-                                                                  contr_scheme[l],
+                                                                  n_keep,
                                                                   l, n_saved, symb,
                                                                   split_name[0])
     return contr_b
@@ -682,7 +686,20 @@ def load(filename_or_basisname, symb, optimize=OPTIMIZE_CONTRACTION):
             return parse_cp2k._load_MOLOPT(filename_or_basisname, symb, _GTH_BASIS_DIR)
     else:
         if '\n' not in filename_or_basisname:
-            raise RuntimeError(f'Unable to parse the input basis set\n{filename_or_basisname}')
+            from pyscf.gto.basis import bse
+            if bse.basis_set_exchange is None:
+                warnings.warn(
+                    'Basis may be available in basis-set-exchange. '
+                    'It is recommended to install basis-set-exchange: '
+                    'pip install basis-set-exchange')
+            else:
+                try:
+                    bse_obj = bse.basis_set_exchange.api.get_basis(
+                        filename_or_basisname, elements=symb)
+                except KeyError:
+                    raise BasisNotFoundError(filename_or_basisname)
+                return bse._orbital_basis(bse_obj)[0][symb]
+            raise BasisNotFoundError(f'Unknown basis format or basis name\n{filename_or_basisname}')
 
         try:
             return _parse_basis_str(parse_nwchem.parse, filename_or_basisname,
@@ -696,32 +713,35 @@ def load(filename_or_basisname, symb, optimize=OPTIMIZE_CONTRACTION):
         except BasisNotFoundError:
             pass
 
-        # Last, a trial to access Basis Set Exchange database
+        raise BasisNotFoundError(f'Unknown basis format or basis name for {filename_or_basisname}')
+
+    try:
+        if 'dat' in basmod:
+            b = fload(join(basis_dir, basmod), symb, optimize)
+        elif isinstance(basmod, (tuple, list)) and isinstance(basmod[0], str):
+            b = []
+            for f in basmod:
+                b += fload(join(basis_dir, f), symb, optimize)
+        else:
+            mod = importlib.import_module('.'+basmod, __package__)
+            b = mod.__getattribute__(symb)
+    except (BasisNotFoundError, AttributeError):
+        # When basis set is recognized but its .dat file lacks required elements (e.g., lanthanides), fallback to BSE
         from pyscf.gto.basis import bse
         if bse.basis_set_exchange is None:
             warnings.warn(
                 'Basis may be available in basis-set-exchange. '
                 'It is recommended to install basis-set-exchange: '
                 'pip install basis-set-exchange')
-        else:
-            try:
-                bse_obj = bse.basis_set_exchange.api.get_basis(
-                    filename_or_basisname, elements=symb)
-            except KeyError:
-                raise BasisNotFoundError(filename_or_basisname)
-            return bse._orbital_basis(bse_obj)[0][symb]
-
-        raise BasisNotFoundError(f'Unknown basis format or basis name for {filename_or_basisname}')
-
-    if 'dat' in basmod:
-        b = fload(join(basis_dir, basmod), symb, optimize)
-    elif isinstance(basmod, (tuple, list)) and isinstance(basmod[0], str):
-        b = []
-        for f in basmod:
-            b += fload(join(basis_dir, f), symb, optimize)
-    else:
-        mod = importlib.import_module('.'+basmod, __package__)
-        b = mod.__getattribute__(symb)
+            raise BasisNotFoundError(
+                f'Basis set not found for {symb} in {filename_or_basisname}')
+        try:
+            bse_obj = bse.basis_set_exchange.api.get_basis(
+                filename_or_basisname, elements=symb)
+        except KeyError:
+            raise BasisNotFoundError(
+                f'Basis set not found for {symb} in {filename_or_basisname}')
+        b = bse._orbital_basis(bse_obj)[0][symb]
 
     if contr_scheme != 'Full':
         b = _truncate(b, contr_scheme, symb, split_name)
@@ -741,6 +761,23 @@ def load_ecp(filename_or_basisname, symb):
         return parse_nwchem_ecp.load(join(_BASIS_DIR, basmod), symb)
 
     if '\n' not in filename_or_basisname:
+        from pyscf.gto.basis import bse
+        if bse.basis_set_exchange is None:
+            warnings.warn(
+                'ECP may be available in basis-set-exchange. '
+                'It is recommended to install basis-set-exchange: '
+                'pip install basis-set-exchange')
+        else:
+            try:
+                bse_obj = bse.basis_set_exchange.api.get_basis(
+                    filename_or_basisname, elements=symb)
+            except KeyError:
+                raise BasisNotFoundError(filename_or_basisname)
+            ecp_basis = bse._ecp_basis(bse_obj)
+            if symb not in ecp_basis:
+                raise BasisNotFoundError(
+                    f'No ECP defined for {symb} in {filename_or_basisname}')
+            return ecp_basis[symb]
         raise RuntimeError(f'Unable to parse the input ECP data\n{filename_or_basisname}')
 
     try:
@@ -753,7 +790,7 @@ def load_ecp(filename_or_basisname, symb):
             out = parse_nwchem_ecp.parse(filename_or_basisname)
             warnings.warn(
                 f'The ECP input does not explicitly match the element {symb}. '
-                'It is stilled parsed and assigned to {symb} without enforcing '
+                f'It is stilled parsed and assigned to {symb} without enforcing '
                 'element matching. If you want to enforce a strict match '
                 'between the ECP input and elements, set\n'
                 '    gto_basis_enforce_element_match = True\n'
@@ -762,25 +799,11 @@ def load_ecp(filename_or_basisname, symb):
         except BasisNotFoundError:
             pass
 
-    # Last, a trial to access Basis Set Exchange database
-    from pyscf.gto.basis import bse
-    if bse.basis_set_exchange is not None:
-        try:
-            bse_obj = bse.basis_set_exchange.api.get_basis(
-                filename_or_basisname, elements=symb)
-        except KeyError:
-            raise BasisNotFoundError(filename_or_basisname)
-        ecp_basis = bse._ecp_basis(bse_obj)
-        if len(ecp_basis) > 0:
-            return ecp_basis[symb]
-        else:
-            return {}
-
     raise BasisNotFoundError('Unknown ECP format or ECP name')
 
 # PP_NAME_PATTERN follows the convention of CP2K orbital basis and pseudo names
 # https://pierre-24.github.io/cp2k-basis/users/basis_sets_and_pseudos
-PP_NAME_PATTERN = re.compile(r'^GTH-[A-Z0-9]+-q\d+$')
+PP_NAME_PATTERN = re.compile(r'^GTH(-SOC)?-[A-Z0-9]+(-SOC)?-Q\d+$')
 
 def load_pseudo(filename_or_basisname, symb):
     '''Parses PP database file
@@ -789,12 +812,15 @@ def load_pseudo(filename_or_basisname, symb):
     if os.path.isfile(filename_or_basisname):
         return _load_external(parse_cp2k_pp, filename_or_basisname, symb)
 
-    if re.fullmatch(PP_NAME_PATTERN, filename_or_basisname):
+    name = filename_or_basisname.upper()
+    if re.fullmatch(PP_NAME_PATTERN, name):
         # Note: the default *-GTH basis for Na has been changed, compared to
         # eariler versions. The default one in earlier versions are renamed to
         # *-GTH-q9_old in the new database (see GTH_POTENTIALS).
+        with_soc = 'SOC' in name
+        name = name.replace('-SOC', '').replace('-Q', '-q')
         return parse_cp2k_pp._load_GTH_POTENTIALS(
-            filename_or_basisname, symb, _GTH_PP_DIR)
+            name, symb, _GTH_PP_DIR, with_soc)
 
     # TODO: remove the lagecy parser, except gth-hf-rev. gth-hf-rev data are not
     # available in the GTH_POTENTIALS or POTENTIAL_UZH databases
@@ -806,18 +832,17 @@ def load_pseudo(filename_or_basisname, symb):
     try:
         return parse_cp2k_pp.parse(filename_or_basisname, symb)
     except BasisNotFoundError:
-        pass
-
-    if not ENFORCE_ELEMENT_MATCH:
-        out = parse_cp2k_pp.parse(filename_or_basisname)
-        warnings.warn(
-            f'The pseudo string does not explicitly match the element {symb}. '
-            'It is stilled parsed and assigned to {symb} without enforcing '
-            'element matching. If you want to enforce a strict match '
-            'between the ECP input and elements, set\n'
-            '    gto_basis_enforce_element_match = True\n'
-            'in ~/.pyscf_conf.py')
-        return out
+        if not ENFORCE_ELEMENT_MATCH:
+            out = parse_cp2k_pp.parse(filename_or_basisname)
+            warnings.warn(
+                f'The pseudo string does not explicitly match the element {symb}. '
+                'It is stilled parsed and assigned to {symb} without enforcing '
+                'element matching. If you want to enforce a strict match '
+                'between the ECP input and elements, set\n'
+                '    gto_basis_enforce_element_match = True\n'
+                'in ~/.pyscf_conf.py')
+            return out
+        raise
 
 def _load_external(module, filename_or_basisname, symb, **kwargs):
     '''Try to read basis from given file'''

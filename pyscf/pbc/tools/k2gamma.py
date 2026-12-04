@@ -36,7 +36,7 @@ from pyscf.pbc import tools
 from pyscf.pbc.lib.kpts import KPoints
 from pyscf.pbc.lib.kpts_helper import group_by_conj_pairs
 
-def kpts_to_kmesh(cell, kpts, precision=None, rcut=None):
+def kpts_to_kmesh(cell, kpts, precision=None, rcut=None, bound_by_supmol=True):
     '''Find the minimal k-points mesh to include all input kpts'''
     kpts = np.asarray(kpts)
     assert kpts.ndim == 2
@@ -49,17 +49,24 @@ def kpts_to_kmesh(cell, kpts, precision=None, rcut=None):
         nimgs = cell.get_bounding_sphere(rcut)
         kmesh = nimgs * 2 + 1
     if precision is None:
-        precision = cell.precision * 1e2
+        precision = cell.precision * 1e3
     for i in range(3):
         floats = scaled_kpts[:,i]
-        uniq_floats_idx = np.unique(floats.round(6), return_index=True)[1]
+        uniq_floats_idx = np.unique((floats/precision+.5).astype(int),
+                                    return_index=True)[1]
         uniq_floats = floats[uniq_floats_idx]
-        fracs = [Fraction(x).limit_denominator(int(kmesh[i])) for x in uniq_floats]
+        if bound_by_supmol:
+            denom = int(kmesh[i])
+        else:
+            denom = max(int(kmesh[i]), len(uniq_floats))
+        fracs = [Fraction(x).limit_denominator(denom) for x in uniq_floats]
         denominators = np.unique([x.denominator for x in fracs])
         common_denominator = reduce(np.lcm, denominators)
-        fs = common_denominator * uniq_floats
+        fs = [(x * common_denominator).numerator for x in fracs]
         if abs(uniq_floats - np.rint(fs)/common_denominator).max() < precision:
-            kmesh[i] = min(kmesh[i], common_denominator)
+            kmesh[i] = common_denominator
+        elif not bound_by_supmol:
+            raise RuntimeError(f'Unable to find Monkhorst-Pack k-point mesh for {kpts}')
         if cell.verbose >= logger.DEBUG3:
             logger.debug3(cell, 'dim=%d common_denominator %d  error %g',
                           i, common_denominator, abs(fs - np.rint(fs)).max())
@@ -291,55 +298,3 @@ def to_supercell_mo_integrals(kmf, mo_ints):
     scell_ints = lib.einsum('xui,xuv,xvj->ij', mo_phase.conj(), mo_ints, mo_phase)
     assert (abs(scell_ints.imag).max() < 1e-7)
     return scell_ints.real
-
-
-if __name__ == '__main__':
-    from pyscf.pbc import gto, dft
-    cell = gto.Cell()
-    cell.atom = '''
-    H 0.  0.  0.
-    H 0.5 0.3 0.4
-    '''
-
-    cell.basis = 'gth-dzvp'
-    cell.pseudo = 'gth-pade'
-    cell.a = np.eye(3) * 4.
-    cell.unit='B'
-    cell.build()
-
-    kmesh = [2, 2, 1]
-    kpts = cell.make_kpts(kmesh)
-
-    print("Transform k-point integrals to supercell integral")
-    scell, phase = get_phase(cell, kpts)
-    NR, Nk = phase.shape
-    nao = cell.nao
-    s_k = cell.pbc_intor('int1e_ovlp', kpts=kpts)
-    s = scell.pbc_intor('int1e_ovlp')
-    s1 = np.einsum('Rk,kij,Sk->RiSj', phase, s_k, phase.conj())
-    print(abs(s-s1.reshape(s.shape)).max())
-
-    s = scell.pbc_intor('int1e_ovlp').reshape(NR,nao,NR,nao)
-    s1 = np.einsum('Rk,RiSj,Sk->kij', phase.conj(), s, phase)
-    print(abs(s1-s_k).max())
-
-    kmf = dft.KRKS(cell, kpts)
-    ekpt = kmf.run()
-
-    mf = k2gamma(kmf, kmesh)
-    c_g_ao = mf.mo_coeff
-
-    # The following is to check whether the MO is correctly converted:
-
-    print("Supercell gamma MO in AO basis from conversion:")
-    scell = tools.super_cell(cell, kmesh)
-    mf_sc = dft.RKS(scell)
-
-    s = mf_sc.get_ovlp()
-    mf_sc.run()
-    sc_mo = mf_sc.mo_coeff
-
-    nocc = scell.nelectron // 2
-    print("Supercell gamma MO from direct calculation:")
-    print(np.linalg.det(c_g_ao[:,:nocc].T.conj().dot(s).dot(sc_mo[:,:nocc])))
-    print(np.linalg.svd(c_g_ao[:,:nocc].T.conj().dot(s).dot(sc_mo[:,:nocc]))[1])

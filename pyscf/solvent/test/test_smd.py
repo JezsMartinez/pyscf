@@ -68,6 +68,26 @@ class KnownValues(unittest.TestCase):
         e_cds = smdobj.get_cds()
         assert numpy.abs(e_cds - 0.002298448590009083) < 1e-8
 
+    def test_cds_ecp(self):
+        # With an ECP, the CDS term must look up elements by proton
+        # number, not by the effective nuclear charge from
+        # mol.atom_charges() (Xe with def2 ECP -> 26 -> Fe). See #3617.
+        mol = gto.Mole()
+        mol.atom = '''
+Xe      0.0000000000    0.0000000000     0.0000000000
+F       0.0000000000    0.0000000000     1.9800000000
+F       0.0000000000    0.0000000000    -1.9800000000
+        '''
+        mol.basis = 'def2-svp'
+        mol.ecp = 'def2-svp'
+        mol.output = '/dev/null'
+        mol.build()
+        smdobj = smd.SMD(mol)
+        smdobj.solvent = 'water'
+        e_cds = smdobj.get_cds()
+        mol.stdout.close()
+        assert numpy.abs(e_cds - 0.0029855181) < 1e-8
+
     def test_smd_solvent(self):
         mf = scf.RHF(mol)
         mf = mf.SMD()
@@ -226,6 +246,52 @@ H -0.595 -0.476 -0.824
     '''
         _check_smd(atom, 2.1279, solvent='water')
         _check_smd(atom, -0.9778, solvent='toluene')
+
+class NamedSolvent(unittest.TestCase):
+    def test_solvent_name_matching(self):
+        for name, ref in (('Water', 'water'),
+                          ('THF', 'tetrahydrofuran'),
+                          ('hexane', 'n-hexane')):
+            self.assertEqual(smd.SMD(mol, solvent=name).solvent, ref)
+            self.assertEqual(mol.RHF().SMD(name).with_solvent.solvent, ref)
+
+    def test_unknown_solvent(self):
+        self.assertRaises(RuntimeError, smd.SMD, mol, 'unobtainium')
+
+    def test_default_solvent(self):
+        smdobj = smd.SMD(mol)
+        self.assertEqual(smdobj.solvent, '')
+        self.assertIsNone(smdobj.eps)
+
+class OpticalDielectric(unittest.TestCase):
+    def test_eps_optical_from_solvent_db(self):
+        # issue #3372
+        for solvent in ('water', 'toluene', 'methanol', 'tetrahydrofuran'):
+            smdobj = smd.SMD(mol, solvent=solvent)
+            n = smd.solvent_db[solvent][0]
+            self.assertAlmostEqual(smdobj.get_eps_optical(), n**2, 12)
+
+    def test_eps_optical_from_sol_desc(self):
+        smdobj = smd.SMD(mol)
+        smdobj.sol_desc = smd.solvent_db['toluene']
+        self.assertAlmostEqual(smdobj.get_eps_optical(), 1.4961**2, 12)
+
+    def test_eps_optical_overwrite(self):
+        smdobj = smd.SMD(mol, solvent='toluene')
+        smdobj.eps_optical = 1.78
+        self.assertAlmostEqual(smdobj.get_eps_optical(), 1.78, 12)
+
+    def test_eps_optical_from_solvent_name_matching(self):
+        smdobj = smd.SMD(mol, solvent='DMSO')
+        self.assertEqual(smdobj.solvent, 'dimethylsulfoxide')
+        n = smd.solvent_db['dimethylsulfoxide'][0]
+        self.assertAlmostEqual(smdobj.get_eps_optical(), n**2, 12)
+
+    def test_eps_optical_unknown_solvent(self):
+        # n is unknown. The value of water is assumed.
+        smdobj = smd.SMD(mol)
+        smdobj.eps = 2.3741
+        self.assertAlmostEqual(smdobj.get_eps_optical(), 1.78, 12)
 
 if __name__ == "__main__":
     print("Full Tests for SMDs")

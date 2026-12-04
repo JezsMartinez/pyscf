@@ -185,7 +185,7 @@ class RCCSD(ccsd.CCSD):
             return self.e_corr, self.t1, self.t2
 
         if eris is None:
-            eris = self.ao2mo(self.mo_coeff)
+            eris = self._get_eris()
         return ccsd.CCSDBase.ccsd(self, t1, t2, eris)
 
     def ao2mo(self, mo_coeff=None):
@@ -195,8 +195,9 @@ class RCCSD(ccsd.CCSD):
         nao_pair = nao * (nao+1) // 2
         mem_incore = (max(nao_pair**2, nmo**4) + nmo_pair**2) * 8/1e6
         mem_now = lib.current_memory()[0]
-        if (self._scf._eri is not None and
-            (mem_incore+mem_now < self.max_memory) or self.mol.incore_anyway):
+        if self._eris_file_writing is None and (
+                self._scf._eri is not None and
+                (mem_incore+mem_now < self.max_memory) or self.mol.incore_anyway):
             return _make_eris_incore(self, mo_coeff)
 
         elif getattr(self._scf, 'with_df', None):
@@ -218,7 +219,7 @@ class RCCSD(ccsd.CCSD):
         from pyscf.cc import rccsd_lambda
         if t1 is None: t1 = self.t1
         if t2 is None: t2 = self.t2
-        if eris is None: eris = self.ao2mo(self.mo_coeff)
+        if eris is None: eris = self._get_eris()
         self.converged_lambda, self.l1, self.l2 = \
                 rccsd_lambda.kernel(self, eris, t1, t2, l1, l2,
                                     max_cycle=self.max_cycle,
@@ -275,7 +276,7 @@ def _make_eris_outcore(mycc, mo_coeff=None):
     nocc = eris.nocc
     nao, nmo = mo_coeff.shape
     nvir = nmo - nocc
-    eris.feri1 = lib.H5TmpFile()
+    eris.feri1 = ccsd._eris_h5file(mycc)
     eris.oooo = eris.feri1.create_dataset('oooo', (nocc,nocc,nocc,nocc), 'f8')
     eris.ovoo = eris.feri1.create_dataset('ovoo', (nocc,nvir,nocc,nocc), 'f8', chunks=(nocc,1,nocc,nocc))
     eris.ovov = eris.feri1.create_dataset('ovov', (nocc,nvir,nocc,nvir), 'f8', chunks=(nocc,1,nocc,nvir))
@@ -318,115 +319,3 @@ def _make_eris_outcore(mycc, mo_coeff=None):
         buf = tmp = None
     log.timer('CCSD integral transformation', *cput0)
     return eris
-
-
-if __name__ == '__main__':
-    from pyscf import scf
-    from pyscf import gto
-    from pyscf.cc import gccsd
-
-    mol = gto.Mole()
-    mol.atom = [
-        [8 , (0. , 0.     , 0.)],
-        [1 , (0. , -0.757 , 0.587)],
-        [1 , (0. , 0.757  , 0.587)]]
-    mol.basis = 'cc-pvdz'
-    #mol.basis = '3-21G'
-    mol.verbose = 0
-    mol.spin = 0
-    mol.build()
-    mf = scf.RHF(mol).run(conv_tol=1e-14)
-
-    mycc = RCCSD(mf)
-    mycc.max_memory = 0
-    eris = mycc.ao2mo()
-    emp2, t1, t2 = mycc.init_amps(eris)
-    print(lib.finger(t2) - 0.044540097905897198)
-    np.random.seed(1)
-    t1 = np.random.random(t1.shape)*.1
-    t2 = np.random.random(t2.shape)*.1
-    t2 = t2 + t2.transpose(1,0,3,2)
-    t1, t2 = update_amps(mycc, t1, t2, eris)
-    print(lib.finger(t1) - 0.25118555558133576)
-    print(lib.finger(t2) - 0.02352137419932243)
-
-    ecc, t1, t2 = mycc.kernel()
-    print(ecc - -0.21334326214236796)
-
-    e, v = mycc.ipccsd(nroots=3)
-    print(e[0] - 0.43356041409195489)
-    print(e[1] - 0.51876598058509493)
-    print(e[2] - 0.6782879569941862 )
-
-    e, v = mycc.eeccsd(nroots=4)
-    print(e[0] - 0.2757159395886167)
-    print(e[1] - 0.2757159395886167)
-    print(e[2] - 0.2757159395886167)
-    print(e[3] - 0.3005716731825082)
-
-
-    mol = gto.Mole()
-    mol.verbose = 0
-    mol.atom = [
-        [8 , (0. , 0.     , 0.)],
-        [1 , (0. , -0.757 , 0.587)],
-        [1 , (0. , 0.757  , 0.587)]]
-    mol.basis = '631g'
-    mol.build()
-    mf = scf.RHF(mol)
-    mf.conv_tol = 1e-16
-    mf.scf()
-    mo_coeff = mf.mo_coeff + np.sin(mf.mo_coeff) * .01j
-    nao = mo_coeff.shape[0]
-    eri = ao2mo.restore(1, mf._eri, nao)
-    eri0 = lib.einsum('pqrs,pi,qj,rk,sl->ijkl', eri, mo_coeff.conj(), mo_coeff,
-                      mo_coeff.conj(), mo_coeff)
-
-    nocc, nvir = 5, nao-5
-    eris = _ChemistsERIs(mol)
-    eris.oooo = eri0[:nocc,:nocc,:nocc,:nocc].copy()
-    eris.ovoo = eri0[:nocc,nocc:,:nocc,:nocc].copy()
-    eris.oovv = eri0[:nocc,:nocc,nocc:,nocc:].copy()
-    eris.ovvo = eri0[:nocc,nocc:,nocc:,:nocc].copy()
-    eris.ovov = eri0[:nocc,nocc:,:nocc,nocc:].copy()
-    eris.ovvv = eri0[:nocc,nocc:,nocc:,nocc:].copy()
-    eris.vvvv = eri0[nocc:,nocc:,nocc:,nocc:].copy()
-    eris.fock = np.diag(mf.mo_energy)
-    eris.mo_energy = mf.mo_energy
-
-    np.random.seed(1)
-    t1 = np.random.random((nocc,nvir)) + np.random.random((nocc,nvir))*.1j - .5
-    t2 = np.random.random((nocc,nocc,nvir,nvir)) - .5
-    t2 = t2 + np.sin(t2) * .1j
-    t2 = t2 + t2.transpose(1,0,3,2)
-
-    mycc = RCCSD(mf)
-    t1new_ref, t2new_ref = update_amps(mycc, t1, t2, eris)
-
-    orbspin = np.zeros(nao*2, dtype=int)
-    orbspin[1::2] = 1
-    eri1 = np.zeros([nao*2]*4, dtype=np.complex128)
-    eri1[0::2,0::2,0::2,0::2] = eri1[0::2,0::2,1::2,1::2] = eri0
-    eri1[1::2,1::2,0::2,0::2] = eri1[1::2,1::2,1::2,1::2] = eri0
-    eri1 = eri1.transpose(0,2,1,3) - eri1.transpose(0,2,3,1)
-    erig = gccsd._PhysicistsERIs(mol)
-    nocc *= 2
-    nvir *= 2
-    erig.oooo = eri1[:nocc,:nocc,:nocc,:nocc].copy()
-    erig.ooov = eri1[:nocc,:nocc,:nocc,nocc:].copy()
-    erig.ovov = eri1[:nocc,nocc:,:nocc,nocc:].copy()
-    erig.ovvo = eri1[:nocc,nocc:,nocc:,:nocc].copy()
-    erig.oovv = eri1[:nocc,:nocc,nocc:,nocc:].copy()
-    erig.ovvv = eri1[:nocc,nocc:,nocc:,nocc:].copy()
-    erig.vvvv = eri1[nocc:,nocc:,nocc:,nocc:].copy()
-    mo_e = np.array([mf.mo_energy]*2)
-    erig.fock = np.diag(mo_e.T.ravel())
-
-    myccg = gccsd.GCCSD(scf.addons.convert_to_ghf(mf))
-    t1, t2 = myccg.amplitudes_from_ccsd(t1, t2)
-    t1new, t2new = gccsd.update_amps(myccg, t1, t2, erig)
-    print(abs(t1new[0::2,0::2]-t1new_ref).max())
-    t2aa = t2new[0::2,0::2,0::2,0::2]
-    t2ab = t2new[0::2,1::2,0::2,1::2]
-    print(abs(t2ab-t2new_ref).max())
-    print(abs(t2ab-t2ab.transpose(1,0,2,3) - t2aa).max())

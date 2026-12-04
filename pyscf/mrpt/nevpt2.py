@@ -19,7 +19,6 @@
 
 import ctypes
 
-import tempfile
 from functools import reduce
 import numpy
 import h5py
@@ -381,7 +380,7 @@ def Sijrs(mc, eris, verbose=None):
     ncas = mo_cas.shape[1]
     nocc = ncore + ncas
     if eris is None:
-        erifile = tempfile.NamedTemporaryFile(dir=lib.param.TMPDIR)
+        erifile = lib.NamedTemporaryFile(dir=lib.param.TMPDIR)
         feri = ao2mo.outcore.general(mc.mol, (mo_core,mo_virt,mo_core,mo_virt),
                                      erifile.name, verbose=mc.verbose)
     else:
@@ -745,8 +744,8 @@ example examples/dmrg/32-dmrg_casscf_nevpt2_for_FeS.py''')
         ncas = self.ncas
         nocc = ncore + ncas
 
-        #By defaut, _mc is canonicalized for the first root.
-        #For SC-NEVPT based on compressed MPS perturber functions, _mc was already canonicalized.
+        # By default, _mc is canonicalized for the first root.
+        # For SC-NEVPT based on compressed MPS perturber functions, _mc was already canonicalized.
         if (not self.canonicalized):
             # Need to assign roots differently if we have more than one root
             # See issue #1081 (https://github.com/pyscf/pyscf/issues/1081) for more details
@@ -773,19 +772,13 @@ example examples/dmrg/32-dmrg_casscf_nevpt2_for_FeS.py''')
 
         from pyscf.mcscf.df import _DFCAS
         from pyscf.mrpt import dfnevpt2
-        _DF_ERIS = dfnevpt2._ERIS
-        _mem_usage = dfnevpt2._mem_usage
-        mem_incore, mem_outcore = _mem_usage(ncore, ncas, nocc)
-        mem_now = lib.current_memory()[0]
-        if (isinstance(self._mc, _DFCAS)
-            and (self._mc._scf.with_df is not None)
-            and ((mem_incore < 0.9*mem_now) or (mem_outcore < 0.9*mem_now))
-            and self.density_fit):
-            logger.info(self, 'Using density fitting integrals for NEVPT2')
-            with_df = self._mc._scf.with_df
-            eris = _DF_ERIS(self._mc, self.mo_coeff, with_df)
-        else:
+        eris = None
+        if self.density_fit and isinstance(self._mc, _DFCAS) and self._mc.with_df is not None:
+            eris = dfnevpt2._ERIS(self, self.mo_coeff, self._mc.with_df, allow_fallback=True)
+        if eris is None:
             eris = _ERIS(self, self.mo_coeff)
+        else:
+            logger.info(self, 'Using density fitting integrals for NEVPT2')
 
         time1 = log.timer('integral transformation', *time1)
 
@@ -992,7 +985,7 @@ def trans_e1_outcore(mc, mo, max_memory=None, ioblk_size=256, tmpdir=None,
 
     if tmpdir is None:
         tmpdir = lib.param.TMPDIR
-    swapfile = tempfile.NamedTemporaryFile(dir=tmpdir)
+    swapfile = lib.NamedTemporaryFile(dir=tmpdir)
     ao2mo.outcore.half_e1(mol, (mo[:,:nocc],mo[:,ncore:]), swapfile.name,
                           max_memory=max_memory, ioblk_size=ioblk_size,
                           verbose=log, compact=False)
@@ -1016,7 +1009,7 @@ def trans_e1_outcore(mc, mo, max_memory=None, ioblk_size=256, tmpdir=None,
     time0 = logger.timer(mol, 'halfe1', *time0)
     time1 = [logger.process_clock(), logger.perf_counter()]
     ao_loc = numpy.array(mol.ao_loc_nr(), dtype=numpy.int32)
-    cvcvfile = tempfile.NamedTemporaryFile(dir=tmpdir)
+    cvcvfile = lib.NamedTemporaryFile(dir=tmpdir)
     with lib.H5TmpFile(cvcvfile.name, 'w') as f5:
         cvcv = f5.create_dataset('eri_mo', (ncore*nvir,ncore*nvir), 'f8')
         ppaa, papa, pacv = _trans(mo, ncore, ncas, load_buf, cvcv, ao_loc)[:3]
@@ -1070,66 +1063,3 @@ def _trans(mo, ncore, ncas, fload, cvcv=None, ao_loc=None):
     ppaa = lib.transpose(aapp.reshape(ncas**2,-1))
     return (ppaa.reshape(nmo,nmo,ncas,ncas), papa.reshape(nmo,ncas,nmo,ncas),
             pacv.reshape(nmo,ncas,ncore,nvir), cvcv)
-
-
-
-
-if __name__ == '__main__':
-    from pyscf import gto
-    from pyscf import scf
-    from pyscf import mcscf
-
-    mol = gto.Mole()
-    mol.verbose = 0
-    mol.output = None
-    mol.atom = [
-        ['O', ( 0., 0.    , 0.    )],
-        ['O', ( 0., 0.    , 1.207 )],
-    ]
-    mol.basis = '6-31g'
-    mol.spin = 2
-    mol.build()
-
-    m = scf.RHF(mol)
-    m.conv_tol = 1e-20
-    ehf = m.scf()
-    mc = mcscf.CASCI(m, 6, 8)
-    mc.fcisolver.conv_tol = 1e-14
-    ci_e = mc.kernel()[0]
-    mc.verbose = 4
-    print(ci_e)
-    #dm1, dm2, dm3, dm4 = fci.rdm.make_dm1234('FCI4pdm_kern_sf',
-    #                                         mc.ci, mc.ci, mc.ncas, mc.nelecas)
-    print(sc_nevpt(mc), -0.169785157128082)
-
-
-    mol = gto.Mole()
-    mol.verbose = 0
-    mol.output = None
-    mol.atom = [
-        ['H', ( 0., 0.    , 0.    )],
-        ['H', ( 0., 0.    , 0.8   )],
-        ['H', ( 0., 0.    , 2.    )],
-        ['H', ( 0., 0.    , 2.8   )],
-        ['H', ( 0., 0.    , 4.    )],
-        ['H', ( 0., 0.    , 4.8   )],
-        ['H', ( 0., 0.    , 6.    )],
-        ['H', ( 0., 0.    , 6.8   )],
-        ['H', ( 0., 0.    , 8.    )],
-        ['H', ( 0., 0.    , 8.8   )],
-        ['H', ( 0., 0.    , 10.    )],
-        ['H', ( 0., 0.    , 10.8   )],
-        ['H', ( 0., 0.    , 12     )],
-        ['H', ( 0., 0.    , 12.8   )],
-    ]
-    mol.basis = {'H': 'sto-3g'}
-    mol.build()
-
-    m = scf.RHF(mol)
-    m.conv_tol = 1e-20
-    ehf = m.scf()
-    mc = mcscf.CASCI(m,8,10)
-    mc.fcisolver.conv_tol = 1e-14
-    mc.kernel()
-    mc.verbose = 4
-    print(sc_nevpt(mc), -0.094164359938171)

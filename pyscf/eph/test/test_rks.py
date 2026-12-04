@@ -14,7 +14,6 @@
 # limitations under the License.
 #
 
-import tempfile
 from pyscf import dft, gto, lib
 from pyscf.eph import eph_fd, rks
 import numpy as np
@@ -33,7 +32,6 @@ def setUpModule():
     mol.output = '/dev/null'
     mol.build()
     mf = dft.RKS(mol)
-    mf.chkfile = tempfile.NamedTemporaryFile().name
     mf.grids.level = 3
     mf.xc = 'b3lyp5'
     mf.conv_tol = 1e-14
@@ -67,6 +65,21 @@ class KnownValues(unittest.TestCase):
             self.assertTrue(min(abs(eph[i]-mat[i]).max(), abs(eph[i]+mat[i]).max())<1e-5)
             self.assertTrue(min(np.linalg.norm(ephmo[i]-matmo[i]),np.linalg.norm(ephmo[i]+matmo[i]))<1e-5)
             self.assertTrue(min(abs(ephmo[i]-matmo[i]).max(), abs(ephmo[i]+matmo[i]).max())<1e-5)
+
+    def test_lda_mo_coupling(self):
+        mol = gto.M(atom='H 0 0 0; H 0 0 .74', basis='6-31g', verbose=0)
+        mf = dft.RKS(mol, xc='LDA,VWN')
+        mf.grids.level = 3
+        mf.run(conv_tol=1e-12)
+        reference, omega = rks.EPH(mf).kernel(mo_rep=True)
+        numerical, fd_omega = eph_fd.kernel(mf, disp=1e-4, mo_rep=True)
+        np.testing.assert_allclose(fd_omega, omega, atol=1e-10)
+        self.assertGreater(np.linalg.norm(reference), 1e-5)
+        # Each normal mode has an arbitrary overall sign.
+        for ref, actual in zip(reference, numerical):
+            if np.vdot(ref, actual).real < 0:
+                actual = -actual
+            np.testing.assert_allclose(actual, ref, atol=2e-6, rtol=1e-4)
 
 if __name__ == '__main__':
     print("Full Tests for EPH-RKS")
