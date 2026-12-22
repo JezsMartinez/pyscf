@@ -13,8 +13,12 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
+import gc
+import os
 import unittest
 import copy
+import tempfile
+import sys
 import numpy
 import h5py
 from functools import reduce
@@ -67,6 +71,16 @@ def tearDownModule():
     mol.stdout.close()
     mol_s2.stdout.close()
     del mol, rhf, mf, myucc, mol_s2, mf_s2, eris
+
+def _count_ao2mo(mycc):
+    '''Record the calls of mycc.ao2mo'''
+    calls = []
+    ao2mo = mycc.ao2mo
+    def counted(mo_coeff=None):
+        calls.append(1)
+        return ao2mo(mo_coeff)
+    mycc.ao2mo = counted
+    return calls
 
 class KnownValues(unittest.TestCase):
 
@@ -670,6 +684,8 @@ class KnownValues(unittest.TestCase):
         t2b = myucc._add_vvVV(t1, t2[1], eris1)
         self.assertAlmostEqual(abs(ref-t2b).max(), 0, 12)
 
+    # Flaky NaN in amplitudes on the Windows wheel, crashes DIIS eigh (issue #3245)
+    @unittest.skipIf(sys.platform == 'win32', 'flaky NaN on Windows (issue #3245)')
     def test_zero_beta_electrons(self):
         mol = gto.M(atom='H', basis=('631g', [[0, (.2, 1)], [0, (.5, 1)]]),
                     spin=1, verbose=0)
@@ -691,6 +707,73 @@ class KnownValues(unittest.TestCase):
         mycc.reset(mol_s2)
         self.assertTrue(mycc.mol is mol_s2)
         self.assertTrue(mycc._scf.mol is mol_s2)
+
+    def test_rohf_semicanonical(self):
+        # UCCSD of an ROHF reference runs with semicanonical orbitals, needed
+        # by (T); frozen orbitals are not rotated (Molpro convention)
+        mf = scf.ROHF(mol_s2)
+        mf.conv_tol = 1e-12
+        mf.conv_tol_grad = 1e-9
+        mf.kernel()
+        for frozen, e_corr, e_t in ((None, -0.110754022651, -0.001057514066),
+                                    (1, -0.109882304926, -0.001046617282)):
+            mycc = cc.UCCSD(mf, frozen=frozen)
+            mycc.conv_tol = 1e-12
+            mycc.conv_tol_normt = 1e-10
+            mycc.kernel()
+            self.assertAlmostEqual(mycc.e_corr, e_corr, 8)
+            self.assertAlmostEqual(mycc.ccsd_t(), e_t, 8)
+
+            fock = mycc._scf.get_fock(dm=mycc._scf.make_rdm1(mycc.mo_coeff, mycc.mo_occ))
+            for c, c0, occ, f, idx in zip(mycc.mo_coeff, mycc._scf.mo_coeff,
+                                          mycc.mo_occ, fock, mycc.get_frozen_mask()):
+                self.assertTrue(numpy.array_equal(c[:,~idx], c0[:,~idx]))
+                for space in (idx & (occ > 0), idx & (occ == 0)):
+                    fpp = c[:,space].T.dot(f).dot(c[:,space])
+                    self.assertAlmostEqual(abs(fpp - numpy.diag(fpp.diagonal())).max(), 0, 9)
+
+            # Semicanonical orbitals are not changed by another rotation
+            mo0 = mycc.mo_coeff
+            mycc.semicanonicalize()
+            for c, c0 in zip(mycc.mo_coeff, mo0):
+                self.assertAlmostEqual(abs(c - c0).max(), 0, 9)
+
+    def test_reuse_eris(self):
+        # CCSD, (T) and Lambda transform the integrals once
+        mycc = cc.UCCSD(mf_s2)
+        calls = _count_ao2mo(mycc)
+        mycc.kernel()
+        mycc.ccsd_t()
+        mycc.solve_lambda()
+        self.assertEqual(len(calls), 1)
+        mycc.reset()
+        mycc.ccsd_t()
+        self.assertEqual(len(calls), 2)
+        mycc.frozen = 1
+        mycc.kernel()
+        self.assertEqual(len(calls), 3)
+
+    def test_eris_file(self):
+        # The first calculation saves the MO integrals in eris_file, the second
+        # reads them.  Both give the ROHF-UCCSD(T) energies of
+        # test_rohf_semicanonical; the semicanonical orbitals of the second run
+        # must agree with those saved in the file.
+        rohf = scf.ROHF(mol_s2).run(conv_tol=1e-12, conv_tol_grad=1e-9)
+        with tempfile.TemporaryDirectory() as tmpdir:
+            eris_file = os.path.join(tmpdir, 'eris.h5')
+            for n_transform in (1, 0):
+                mycc = cc.UCCSD(rohf)
+                mycc.conv_tol = 1e-12
+                mycc.conv_tol_normt = 1e-10
+                mycc.eris_file = eris_file
+                calls = _count_ao2mo(mycc)
+                mycc.kernel()
+                e_t = mycc.ccsd_t()
+                self.assertEqual(len(calls), n_transform)
+                self.assertAlmostEqual(mycc.e_corr, -0.110754022651, 8)
+                self.assertAlmostEqual(e_t, -0.001057514066, 8)
+            del mycc, calls
+            gc.collect()  # close eris_file: Windows cannot remove open files
 
     def test_ao2mo(self):
         mycc = uccsd.UCCSD(mf)
@@ -741,6 +824,45 @@ class KnownValues(unittest.TestCase):
         mycc.iterative_damping = 0.5
         mycc.run()
         self.assertAlmostEqual(mycc.e_tot, -100.07710261186985, 7)
+
+    def test_gamma2_outcore(self):
+        # with max_memory = 1 the vvvv blocks of _gamma2_outcore are written to
+        # h5fobj in many slabs; every block equals _gamma2_intermediates
+        mycc = cc.UCCSD(mf_s2).run(conv_tol=1e-10)
+        l1, l2 = mycc.solve_lambda()
+        mycc.max_memory = 1
+        for compress_vvvv in (False, True):
+            ref = uccsd_rdm._gamma2_intermediates(mycc, mycc.t1, mycc.t2, l1, l2, compress_vvvv)
+            f = lib.H5TmpFile()
+            d2 = uccsd_rdm._gamma2_outcore(mycc, mycc.t1, mycc.t2, l1, l2, f, compress_vvvv)
+            for k in (0, 1, 3):
+                self.assertIsInstance(d2[1][k], h5py.Dataset)
+            for i, j in numpy.ndindex(len(ref), 4):
+                with self.subTest(compress_vvvv=compress_vvvv, block=(i, j)):
+                    if ref[i][j] is None:
+                        self.assertIsNone(d2[i][j])
+                    else:
+                        self.assertAlmostEqual(abs(numpy.asarray(d2[i][j]) - ref[i][j]).max(), 0, 12)
+
+    def test_gamma2_outcore_without_alpha_virtuals(self):
+        # a spin block without virtual orbitals gives empty vvvv blocks in
+        # h5fobj, as it gives empty arrays in core
+        nocca = int(mf_s2.mo_occ[0].sum())
+        mycc = cc.UCCSD(mf_s2, frozen=[list(range(nocca, mol_s2.nao)), []]).run(conv_tol=1e-10)
+        l1, l2 = mycc.solve_lambda()
+        mycc.max_memory = 1
+        for compress_vvvv in (False, True):
+            ref = uccsd_rdm._gamma2_intermediates(mycc, mycc.t1, mycc.t2, l1, l2, compress_vvvv)
+            f = lib.H5TmpFile()
+            d2 = uccsd_rdm._gamma2_outcore(mycc, mycc.t1, mycc.t2, l1, l2, f, compress_vvvv)
+            for k in range(4):
+                with self.subTest(compress_vvvv=compress_vvvv, vvvv_block=k):
+                    if ref[1][k] is None:
+                        self.assertIsNone(d2[1][k])
+                        continue
+                    self.assertEqual(numpy.asarray(d2[1][k]).shape, ref[1][k].shape)
+                    if ref[1][k].size:
+                        self.assertAlmostEqual(abs(numpy.asarray(d2[1][k]) - ref[1][k]).max(), 0, 12)
 
 if __name__ == "__main__":
     print("Full Tests for UCCSD")

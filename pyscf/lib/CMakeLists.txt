@@ -175,10 +175,10 @@ option(USE_QCINT "Using the qcint library (optimized for x86-64) for gaussian in
 
 if(BUILD_LIBCINT)
   set(LIBCINT_GIT https://github.com/sunqm/libcint.git) # libcint is a portable, cross-platform implementation
-  set(LIBCINT_VERSION v6.1.3)
+  set(LIBCINT_VERSION v6.2.0)
   if (USE_QCINT)
     set(LIBCINT_GIT https://github.com/sunqm/qcint.git) # qcint is an optimized implementation for x86-64 architecture
-    set(LIBCINT_VERSION v6.1.3)
+    set(LIBCINT_VERSION v6.2.0)
     if(NOT BUILD_MARCH_NATIVE)
       message(WARNING "The BUILD_MARCH_NATIVE option is not specified! qcint may not compile unless you explicitly pass compiler flags that turn on vectorization!")
     endif()
@@ -209,7 +209,7 @@ if(BUILD_LIBCINT)
 endif() # BUILD_LIBCINT
 
 option(ENABLE_LIBXC "Using libxc for XC functional library" ON)
-option(ENABLE_XCFUN "Using xcfun for XC functional library" ON)
+option(ENABLE_XCFUN "Using xcfun for XC functional library" OFF)
 option(BUILD_LIBXC "Download and build libxc library" ON)
 option(BUILD_XCFUN "Download and build xcfun library" ON)
 
@@ -242,7 +242,6 @@ if(ENABLE_LIBXC AND BUILD_LIBXC)
             -DCMAKE_C_CREATE_SHARED_LIBRARY=${C_LINK_TEMPLATE}
             -DENABLE_XHOST:STRING=${BUILD_MARCH_NATIVE}
             -DCMAKE_C_COMPILER:STRING=${CMAKE_C_COMPILER}
-            -DCMAKE_POLICY_VERSION_MINIMUM=3.5 # remove when libxc update version min in next release
   )
   add_dependencies(xc_itrf libxc)
   add_dependencies(dft libxc)

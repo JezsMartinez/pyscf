@@ -22,9 +22,10 @@ Extension to numpy and scipy
 
 import os
 import ctypes
-import math
+import functools
 import numpy
 import numpy as np
+import scipy.linalg
 import scipy.special
 from pyscf.lib import misc
 from numpy import asarray  # For backward compatibility
@@ -286,6 +287,37 @@ def contract(subscripts, A, B, alpha=1, beta=0, out=None, **kwargs):
         out[:] += C
     return out
 
+def _has_empty_operand(tensors):
+    # numpy.shape() only reads the .shape attribute, so HDF5-backed operands
+    # are not loaded here
+    for t in tensors:
+        if 0 in numpy.shape(t):
+            return True
+    return False
+
+def _empty_einsum_out_shape(scripts, tensors):
+    '''Output shape of a contraction that sums over a zero-length index, or None.
+
+    Some numpy einsum paths return NaN for empty operands with different
+    stride layouts, including a zero-stride operand backed by NaN storage.
+    Empty arrays may legally have zero strides; their backing storage should
+    not contribute to a sum over a zero-length index.
+    '''
+    idx_in, idx_out = scripts.split('->') if '->' in scripts else (scripts, None)
+    ranges = {}
+    for idx, t in zip(idx_in.split(','), tensors):
+        for i, n in zip(idx, numpy.shape(t)):
+            ranges[i] = n
+    if idx_out is None:             # numpy's implicit mode: unsorted scalars
+        counts = {}
+        for i in idx_in.replace(',', ''):
+            counts[i] = counts.get(i, 0) + 1
+        idx_out = ''.join(sorted(i for i, c in counts.items() if c == 1))
+    summed = set(idx_in.replace(',', '')) - set(idx_out)
+    if not any(ranges[i] == 0 for i in summed):
+        return None
+    return tuple(ranges[i] for i in idx_out)
+
 def einsum(scripts, *tensors, **kwargs):
     '''Perform a more efficient einsum via reshaping to a matrix multiply.
 
@@ -293,7 +325,28 @@ def einsum(scripts, *tensors, **kwargs):
     This assumes that each repeated index is actually summed (i.e. no 'i,i->i')
     and appears only twice (i.e. no 'ij,ik,il->jkl'). The output indices must
     be explicitly specified (i.e. 'ij,j->i' and not 'ij,j').
+
+    A contraction that sums over a zero-length index is returned as zeros
+    without being handed to the backend, avoiding spurious NaNs from empty
+    operands (see _empty_einsum_out_shape).
     '''
+    if '...' not in scripts and _has_empty_operand(tensors):
+        out_shape = _empty_einsum_out_shape(scripts.replace(' ', ''), tensors)
+        if out_shape is not None:
+            out = kwargs.get('out', None)
+            if out is None:
+                dtype = kwargs.get('dtype', None)
+                if dtype is None:
+                    dtype = numpy.result_type(*tensors)
+                return numpy.zeros(out_shape, dtype=dtype)
+            # alpha is irrelevant: the contracted value is zero
+            beta = kwargs.get('beta', 0)
+            if beta == 0:
+                out[...] = 0
+            elif beta != 1:
+                out *= beta
+            return out
+
     if EINSUM_BACKEND == 'pytblis':
         if 'optimize' in kwargs and kwargs['optimize'] is True:
             kwargs['optimize'] = 'optimal'
@@ -855,6 +908,13 @@ def ddot(a, b, alpha=1, c=None, beta=0):
     else:
         assert (c.shape == (m,n))
 
+    if (m == n and beta == 0 and trans_a != trans_b and k > m * 3
+            and a.ctypes.data == b.ctypes.data
+            and a.shape == b.shape and a.strides == b.strides
+            and a.flags.c_contiguous and c.flags.c_contiguous
+            and not numpy.shares_memory(a, c)):
+        return _dsyrk(trans_b, n, k, b, c, alpha, beta)
+
     return _dgemm(trans_a, trans_b, m, n, k, a, b, c, alpha, beta)
 
 def zdot(a, b, alpha=1, c=None, beta=0):
@@ -998,6 +1058,26 @@ def _dgemm(trans_a, trans_b, m, n, k, a, b, c, alpha=1, beta=0,
                        ctypes.c_int(offsetb), ctypes.c_int(offseta),
                        ctypes.c_int(offsetc),
                        b.ctypes.data_as(ctypes.c_void_p),
+                       a.ctypes.data_as(ctypes.c_void_p),
+                       c.ctypes.data_as(ctypes.c_void_p),
+                       ctypes.c_double(alpha), ctypes.c_double(beta))
+    return c
+
+def _dsyrk(trans, n, k, a, c, alpha=1, beta=0, offseta=0, offsetc=0):
+    if a.size == 0:
+        if beta == 0:
+            c[:] = 0
+        else:
+            c[:] *= beta
+        return c
+
+    assert (a.flags.c_contiguous)
+    assert (c.flags.c_contiguous)
+
+    _np_helper.NPdsyrk(ctypes.c_char(trans.encode('ascii')),
+                       ctypes.c_int(n), ctypes.c_int(k),
+                       ctypes.c_int(a.shape[1]), ctypes.c_int(c.shape[1]),
+                       ctypes.c_int(offseta), ctypes.c_int(offsetc),
                        a.ctypes.data_as(ctypes.c_void_p),
                        c.ctypes.data_as(ctypes.c_void_p),
                        ctypes.c_double(alpha), ctypes.c_double(beta))
@@ -1154,6 +1234,23 @@ def cartesian_prod(arrays, out=None):
 
     return out.reshape(nd,-1).T
 
+@functools.lru_cache(maxsize=256)
+def _parse_direct_sum_subscripts(subscripts):
+    if '->' in subscripts:
+        src_str, dest = subscripts.split('->')
+        dest = dest.replace(' ', '')
+    else:
+        src_str, dest = subscripts, None
+    s = src_str.replace(' ', '').replace(',', '+')
+    if s[0] not in '+-':
+        s = '+' + s
+    sign = tuple(x for x in s if x in '+-')
+    src = tuple(s[1:].replace('-', '+').split('+'))
+    if dest is None:
+        dest = ''.join(src)
+    return sign, src, dest
+
+
 def direct_sum(subscripts, *operands):
     '''Apply the summation over many operands with the einsum fashion.
 
@@ -1179,26 +1276,8 @@ def direct_sum(subscripts, *operands):
     0.0
     '''
 
-    def sign_and_symbs(subscript):
-        ''' sign list and notation list'''
-        subscript = subscript.replace(' ', '').replace(',', '+')
-
-        if subscript[0] not in '+-':
-            subscript = '+' + subscript
-        sign = [x for x in subscript if x in '+-']
-
-        symbs = subscript[1:].replace('-', '+').split('+')
-        #s = ''.join(symbs)
-        #assert (len(set(s)) == len(s))  # make sure no duplicated symbols
-        return sign, symbs
-
-    if '->' in subscripts:
-        src, dest = subscripts.split('->')
-        sign, src = sign_and_symbs(src)
-        dest = dest.replace(' ', '')
-    else:
-        sign, src = sign_and_symbs(subscripts)
-        dest = ''.join(src)
+    sign, src_t, dest = _parse_direct_sum_subscripts(subscripts)
+    src = list(src_t)
     assert (len(src) == len(operands))
 
     for i, symb in enumerate(src):
@@ -1280,28 +1359,7 @@ def condense(opname, a, loc_x, loc_y=None):
         out[:,j] = op(tmp[:,j0:j1], axis=1)
     return out
 
-def expm(a):
-    '''Equivalent to scipy.linalg.expm'''
-    bs = [a.copy()]
-    n = 0
-    for n in range(1, 14):
-        bs.append(ddot(bs[-1], a))
-        radius = (2**(n*(n+2))*math.factorial(n+2)*1e-16) **((n+1.)/(n+2))
-        #print(n, radius, bs[-1].max(), -bs[-1].min())
-        if bs[-1].max() < radius and -bs[-1].min() < radius:
-            break
-
-    y = numpy.eye(a.shape[0])
-    fac = 1
-    for i, b in enumerate(bs):
-        fac *= i + 1
-        b *= (.5**(n*(i+1)) / fac)
-        y += b
-    buf, bs = bs[0], None
-    for i in range(n):
-        ddot(y, y, 1, buf, 0)
-        y, buf = buf, y
-    return y
+expm = scipy.linalg.expm
 
 def omatcopy(a, out=None):
     """Copies a matrix.

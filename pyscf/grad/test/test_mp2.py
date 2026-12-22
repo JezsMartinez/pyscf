@@ -14,6 +14,7 @@
 # limitations under the License.
 
 import unittest
+import numpy
 from pyscf import gto, lib
 from pyscf import scf, dft
 from pyscf import mp
@@ -86,6 +87,35 @@ class KnownValues(unittest.TestCase):
         g_scan = mp_scanner.nuc_grad_method().as_scanner()
         g1 = g_scan(mol.atom)[1]
         self.assertAlmostEqual(g1[0,2], (e1-e0)*500, 6)
+
+    def test_dip_moment_against_finite_field(self):
+        # The MP2 energy in a field F added to the core Hamiltonian as F.r gives
+        # mu = sum_A Z_A R_A - dE/dF. The molecule is in the yz plane with its
+        # dipole along z.
+        g = mp.MP2(mf).run().nuc_grad_method()
+        g.kernel()
+        dip = g.dip_moment(unit='AU', verbose=0)
+
+        r = mol.intor('int1e_r')
+        def energy(fz):
+            mf1 = scf.RHF(mol)
+            h = mf1.get_hcore()
+            mf1.get_hcore = lambda *args: h + fz * r[2]
+            mf1.conv_tol = 1e-13
+            # The MP2 energy is not variational in the orbitals and the step
+            # below scales energy errors by 5000, so the orbitals are converged too.
+            mf1.conv_tol_grad = 1e-9
+            mf1.kernel()
+            return mp.MP2(mf1).run().e_tot
+        step = 1e-4
+        nuc = numpy.einsum('i,i->', mol.atom_charges(), mol.atom_coords()[:,2])
+        ref = nuc - (energy(step) - energy(-step)) / (2 * step)
+        self.assertAlmostEqual(dip[2], ref, 6)
+
+    def test_rdm1_relaxed_before_kernel(self):
+        g = mp.MP2(mf).nuc_grad_method()
+        with self.assertRaises(RuntimeError):
+            g.make_rdm1_relaxed()
 
     def test_frozen(self):
         pt = mp.mp2.MP2(mf)
@@ -175,6 +205,28 @@ class KnownValues(unittest.TestCase):
         mol1.basis = '6-31g*'
         g = mol.RHF.run().MP2().run().Gradients().kernel()
         self.assertAlmostEqual(lib.fp(g), -0.03568120792884476, 6)
+
+    def test_shell_prange_without_empty_blocks(self):
+        # A shell wider than the block (a generally contracted shell, or little
+        # free memory) used to close the block before it, which was empty when
+        # that shell came first, and the gradient's reshape of it raised.
+        mol1 = gto.M(atom=mol.atom, basis='cc-pvtz')
+        for blksize in (1, 2, 5, 13, 1000):
+            with self.subTest(blksize=blksize):
+                blocks = list(mp2_grad._shell_prange(mol1, 0, mol1.nbas, blksize))
+                self.assertTrue(all(nf > 0 for b0, b1, nf in blocks))
+                # the blocks cover every shell once, in order
+                self.assertEqual([b[0] for b in blocks], [0] + [b[1] for b in blocks[:-1]])
+                self.assertEqual(blocks[-1][1], mol1.nbas)
+                self.assertEqual(sum(nf for b0, b1, nf in blocks), mol1.nao)
+
+    def test_grad_with_little_memory(self):
+        mol1 = gto.M(atom=mol.atom, basis='ccpvdz', verbose=0)
+        pt = mol1.RHF().run(conv_tol=1e-10).MP2().run()
+        g_ref = pt.nuc_grad_method().kernel(pt.t2)
+        pt.max_memory = 1
+        g1 = pt.nuc_grad_method().kernel(pt.t2)
+        self.assertAlmostEqual(abs(g1 - g_ref).max(), 0, 9)
 
 
 if __name__ == "__main__":

@@ -407,7 +407,7 @@ void VXCgen_grid_lko_deriv(double *out, double *dw, double *coords, double *atm_
             dz = atm_coords[i*3+2] - atm_coords[j*3+2];
             dr = sqrt(dx*dx + dy*dy + dz*dz);
             atom_dist[i*natm+j] = 1 / _lko_sat_func(dr);
-            sat_deriv = _lko_sat_deriv(dr) * pow(atom_dist[i*natm+j], 3);
+            sat_deriv = _lko_sat_deriv(dr) * atom_dist[i*natm+j] * atom_dist[i*natm+j] / dr;
             dadx[i*natm+j] = -dx * sat_deriv;
             dady[i*natm+j] = -dy * sat_deriv;
             dadz[i*natm+j] = -dz * sat_deriv;
@@ -501,6 +501,11 @@ void VXCgen_grid_lko_deriv(double *out, double *dw, double *coords, double *atm_
             for (n = 0; n < ngs; n++) {
                 ia_p = atm_idx[ig0 + n];
                 if (ia_p < 0) {
+                    continue;
+                }
+                // Skip saturated switches (zero derivative): fast-math can
+                // reassociate .5 +/- g + 1e-200, losing the epsilon and causing 0/0.
+                if (g[n] <= -.5 || g[n] >= .5) {
                     continue;
                 }
                 tmp = dw[j*Ngrids+ig0+n] * dg[n] / (.5 + g[n] + 1e-200);

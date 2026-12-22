@@ -17,7 +17,11 @@
 #          Timothy Berkelbach <tim.berkelbach@gmail.com>
 #
 
+import gc
+import os
 import unittest
+import tempfile
+from pyscf.pbc.cc import kccsd_rhf
 import numpy as np
 
 from pyscf import lib
@@ -166,6 +170,16 @@ def run_kcell(cell, n, nk):
     ecc, t1, t2 = cc.kernel()
     return ekpt, ecc
 
+
+def _count_ao2mo(mycc):
+    '''Record the calls of mycc.ao2mo'''
+    calls = []
+    ao2mo = mycc.ao2mo
+    def counted(mo_coeff=None):
+        calls.append(1)
+        return ao2mo(mo_coeff)
+    mycc.ao2mo = counted
+    return calls
 
 class KnownValues(unittest.TestCase):
     def test_311_n1_high_cost(self):
@@ -1109,6 +1123,74 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual(e[0][1], -4.235233956876479, 6)
         self.assertAlmostEqual(e[0][2], -3.477663568390151, 6)
         self.assertAlmostEqual(e[0][3], -3.459133332687474, 6)
+
+
+    def test_disk_intermediates(self):
+        cell = pbcgto.M(atom='Li 0 0 0; H 0 0 1.6', a=np.eye(3)*4,
+                     basis='gth-szv', pseudo='gth-pade', mesh=[11]*3,
+                     precision=1e-7, verbose=0)
+        mf = pbcscf.KRHF(cell, cell.make_kpts([2, 1, 1]), exxdiv=None)
+        mf = mf.density_fit(auxbasis='weigend').run(conv_tol=1e-11)
+        cc = kccsd_rhf.RCCSD(mf)
+        cc.direct = False
+        eris = cc.ao2mo()
+        _, t1, t2 = cc.init_amps(eris)
+        cc.t1, cc.t2 = cc.update_amps(t1, t2, eris)
+        ref = eom_kccsd_rhf._IMDS(cc, eris=eris)
+        ref.make_ip()
+        ref.make_ea()
+        cc.eris = kccsd_rhf._ERIS(cc, method='outcore')
+        actual = kccsd_rhf._IMDS(cc)
+        actual.make_ip()
+        actual.make_ea()
+        for name in ('Loo', 'Lvv', 'Fov', 'Wovov', 'Wovvo', 'Woovv',
+                     'Woooo', 'Wooov', 'Wovoo', 'Wvovv', 'Wvvvv', 'Wvvvo'):
+            with self.subTest(intermediate=name):
+                np.testing.assert_allclose(np.asarray(getattr(actual, name)),
+                                           np.asarray(getattr(ref, name)), atol=1e-10)
+        actual._fimd.close()
+        cc.eris.feri1.close()
+
+    def test_reuse_eris(self):
+        # (T) and EOM after CCSD use the integrals of the CCSD calculation
+        kmf = pbcscf.KRHF(cell, cell.make_kpts([1, 1, 2]), exxdiv=None).run(conv_tol=1e-12)
+        mycc = pbcc.KRCCSD(kmf)
+        mycc.conv_tol = 1e-10
+        calls = _count_ao2mo(mycc)
+        mycc.kernel()
+        et = mycc.ccsd_t()
+        eip = mycc.ipccsd(nroots=1, kptlist=[0])[0][0][0]
+        self.assertEqual(len(calls), 1)
+        self.assertIs(mycc.eris, mycc._get_eris())
+
+        # The same energies with integrals transformed anew
+        eris = mycc.ao2mo()
+        self.assertAlmostEqual(mycc.ccsd_t(eris=eris), et, 12)
+        self.assertAlmostEqual(mycc.ipccsd(nroots=1, kptlist=[0], eris=eris)[0][0][0], eip, 9)
+
+        mycc.reset()
+        mycc.ccsd_t()
+        self.assertEqual(len(calls), 3)
+
+    def test_eris_file(self):
+        # The second calculation reads the MO integrals that the first one
+        # saved in eris_file, and gives the energies of a calculation
+        # without eris_file
+        kmf = pbcscf.KRHF(cell, cell.make_kpts([1, 1, 2]), exxdiv=None).run(conv_tol=1e-12)
+        mycc = pbcc.KRCCSD(kmf).set(conv_tol=1e-10)
+        e_ref = mycc.kernel()[0], mycc.ccsd_t()
+        with tempfile.TemporaryDirectory() as tmpdir:
+            eris_file = os.path.join(tmpdir, 'eris.h5')
+            for n_transform in (1, 0):
+                mycc = pbcc.KRCCSD(kmf).set(conv_tol=1e-10, eris_file=eris_file)
+                calls = _count_ao2mo(mycc)
+                e_corr = mycc.kernel()[0]
+                e_t = mycc.ccsd_t()
+                self.assertEqual(len(calls), n_transform)
+                self.assertAlmostEqual(e_corr, e_ref[0], 10)
+                self.assertAlmostEqual(e_t, e_ref[1], 10)
+            del mycc, calls
+            gc.collect()  # close eris_file: Windows cannot remove open files
 
 if __name__ == '__main__':
     print("Full kpoint_rhf test")

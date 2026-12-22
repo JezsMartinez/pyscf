@@ -91,6 +91,28 @@ class KnownValues(unittest.TestCase):
         self.assertAlmostEqual(abs(vjref-vj).max(), 0, 2)
         self.assertAlmostEqual(abs(vkref-vk).max(), 0, 2)
 
+    def test_sgx_jk_blocks(self):
+        # J and K with the grid in several blocks, as a small max_memory gives,
+        # against the grid in one block. get_jk_favorj raised an AssertionError.
+        mol = gto.M(atom='O 0 0 0; H 0 -0.757 0.587; H 0 0.757 0.587',
+                    basis='ccpvdz', verbose=0)
+        dm = scf.RHF(mol).get_init_guess()
+        sgxobj = sgx.SGX(mol)
+        sgxobj.grids = sgx_jk.get_gridss(mol, 0, 1e-10)
+        # Memory for two blocks of SGX_BLKSIZE points and one more point:
+        # ao, wao, fg and gv take 4 * nao doubles for each point.
+        npoints = 2 * sgx_jk.SGX_BLKSIZE + 1
+        self.assertGreater(sgxobj.grids.weights.size, 3 * npoints)
+        small_memory = (npoints + .5) * 4 * mol.nao * 8 / 1e6
+        for get_jk in (sgx_jk.get_jk_favorj, sgx_jk.get_jk_favork):
+            with self.subTest(get_jk=get_jk.__name__):
+                vjref, vkref = get_jk(sgxobj, dm)
+                with lib.temporary_env(sgxobj, max_memory=small_memory), \
+                     lib.temporary_env(lib, current_memory=lambda: (0, 0)):
+                    vj, vk = get_jk(sgxobj, dm)
+                self.assertAlmostEqual(abs(vjref-vj).max(), 0, 9)
+                self.assertAlmostEqual(abs(vkref-vk).max(), 0, 9)
+
     def test_dfj(self):
         mol = gto.Mole()
         mol.build(
@@ -209,8 +231,28 @@ class KnownValues(unittest.TestCase):
         sgx_jk.SWITCH_SIZE = tmp_switch
 
 
+    def test_pjs_screened_exchange(self):
+        mol = gto.M(atom='H 0 0 0; H 0 0 .74; H 4 0 0; H 4 0 .74',
+                    basis='sto-3g', verbose=0)
+        dm = scf.RHF(mol).run(conv_tol=1e-11).make_rdm1()
+        mf = sgx.sgx_fit(scf.RHF(mol), pjs=True)
+        mf.with_df.grids_level_i = mf.with_df.grids_level_f = 0
+        mf.with_df.use_opt_grids = False
+        mf.with_df.sgx_tol_energy = mf.with_df.sgx_tol_potential = None
+        mf.build()
+        reference = mf.get_k(dm=dm)
+        for switch in (0, sgx_jk.SWITCH_SIZE):
+            with lib.temporary_env(sgx_jk, SWITCH_SIZE=switch):
+                mf.with_df.reset()
+                mf.with_df.sgx_tol_energy = 1e-12
+                mf.with_df.sgx_tol_potential = 'auto'
+                mf.build()
+                numpy.testing.assert_allclose(mf.get_k(dm=dm), reference, atol=1e-7)
+
+
+
 class PJunctionScreening(unittest.TestCase):
-    def test_pjs(self):
+    def test_pjs_high_cost(self):
         atom0 = [["O" , (0. , 0.     , 0.)],
                  [1   , (0. , -0.757 , 0.587)],
                  [1   , (0. , 0.757  , 0.587)],]

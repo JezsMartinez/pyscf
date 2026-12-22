@@ -205,6 +205,7 @@ XC = XC_CODES = {
 'B3LYP'         : 'B3LYPG',
 'B3LYP5'        : '.2*HF + .08*SLATER + .72*B88 + .81*LYP + .19*VWN5C',
 'B3LYPG'        : '.2*HF + .08*SLATER + .72*B88 + .81*LYP + .19*VWN3C', # B3LYP-VWN3 used by Gaussian and libxc
+'BHHLYP'        : '.5*HF + .5*B88 + LYP',
 #'O3LYP'         : '.1161*HF + .9262*SLATER + .8133*OPTXCORR + .81*LYP + .19*VWN5C',  # Mol. Phys. 99 607
 #'O3LYPG'        : '.1161*HF + .9262*SLATER + .8133*OPTXCORR + .81*LYP + .19*VWN3C',
 # libxc implementation as below, see also discussion in https://gitlab.com/libxc/libxc/issues/47
@@ -323,6 +324,23 @@ VV10_XC = {
 }
 VV10_XC.update([(key.replace('_', ''), val) for key, val in VV10_XC.items()])
 
+# Placeholder ids for NLC (VV10) names so parse_xc can recognize them.
+# These ids are not XCFun functionals and must not reach libxcfun.
+NLC_MIN_ID = 5000
+
+def _assert_no_nlc_placeholder(xc_code, fn_facs):
+    '''VV10 placeholder ids (>= 5000) are not XCFun functionals.
+
+    Named VV10 functionals map only to these placeholders in this backend; the
+    semilocal part is not available. Passing the ids to libxcfun segfaults
+    (xcfun_enumerate_parameters returns NULL).
+    '''
+    if any(xid >= NLC_MIN_ID for xid, fac in fn_facs):
+        raise NotImplementedError(
+            f'{xc_code} contains a VV10 functional. The semilocal part of VV10 '
+            'functionals is not available in the XCFun backend. Use the libxc '
+            'backend, or a semilocal xc with mf.nlc.')
+
 @lru_cache(100)
 def xc_type(xc_code):
     if xc_code is None:
@@ -331,6 +349,7 @@ def xc_type(xc_code):
         hyb, fn_facs = parse_xc(xc_code)
     else:
         fn_facs = [(xc_code, 1)]  # mimic fn_facs
+    _assert_no_nlc_placeholder(xc_code, fn_facs)
 
     if not fn_facs:
         return 'HF'
@@ -364,12 +383,12 @@ def is_gga(xc_code):
 
 # Assign a temporary Id to VV10 functionals. parse_xc function needs them to
 # parse NLC functionals
-XC_CODES.update([(key, 5000+i) for i, key in enumerate(VV10_XC)])
-VV10_XC.update([(5000+i, VV10_XC[key]) for i, key in enumerate(VV10_XC)])
+XC_CODES.update([(key, NLC_MIN_ID+i) for i, key in enumerate(VV10_XC)])
+VV10_XC.update([(NLC_MIN_ID+i, VV10_XC[key]) for i, key in enumerate(VV10_XC)])
 
 def is_nlc(xc_code):
     fn_facs = parse_xc(xc_code)[1]
-    return any(xid >= 5000 for xid, c in fn_facs)
+    return any(xid >= NLC_MIN_ID for xid, c in fn_facs)
 
 def nlc_coeff(xc_code):
     '''Get NLC coefficients
@@ -381,7 +400,7 @@ def nlc_coeff(xc_code):
     fn_facs = parse_xc(xc_code)[1]
     nlc_pars = []
     for xid, fac in fn_facs:
-        if xid >= 5000:
+        if xid >= NLC_MIN_ID:
             nlc_pars.append((VV10_XC[xid], fac))
     return tuple(nlc_pars)
 
@@ -471,8 +490,14 @@ def parse_xc(description):
         return parse_xc('%s,%s' % tuple(description))
 
     description = description.upper()
-    if '-D3' in description or '-D4' in description:
+    if ('-D3' in description or '-D4' in description or
+            description.endswith(('-3C', '_3C'))):
         from pyscf.scf.dispersion import parse_dft
+        if description.endswith(('-3C', '_3C')):
+            raise NotImplementedError(
+                f'Composite 3c methods ({description}) are only supported '
+                'by the libxc backend, which appears to be unavailable '
+                'in this environment.')
         description, _, _ = parse_dft(description)
         description = description.upper()
 
@@ -1030,6 +1055,7 @@ def eval_xc1(xc_code, rho, spin=0, deriv=1, omega=None):
         rho = numpy.asarray(rho[...,[0,1,2,3,5],:], order='C')
 
     hyb, fn_facs = parse_xc(xc_code)
+    _assert_no_nlc_placeholder(xc_code, fn_facs)
     if omega is not None:
         hyb = hyb[:2] + (float(omega),)
 
